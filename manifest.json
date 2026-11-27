@@ -1,0 +1,17 @@
+{
+  "name": "Araç Takip - Filo Yönetimi",
+  "short_name": "Araç Takip",
+  "start_url": "/aractakip/",
+  "scope": "/aractakip/",
+  "display": "standalone",
+  "background_color": "#090d16",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "https://cdn-icons-png.flaticon.com/512/2554/2554936.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
