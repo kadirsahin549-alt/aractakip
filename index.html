@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="tr" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Araç Takip" />
+  <title>Araç Takip | Filo & Ekipman Yönetim Sistemi</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            slate: { 850: '#151e32', 950: '#090d16' }
+          }
+        }
+      }
+    }
+  </script>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; -webkit-tap-highlight-color: transparent; }
+    .plate-badge {
+      display: inline-flex; align-items: stretch; border-radius: 6px; overflow: hidden;
+      border: 1.5px solid #1e293b; background: #ffffff; color: #0f172a; font-weight: 800;
+      letter-spacing: 0.04em; box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+    }
+    .plate-tr {
+      background: #1d4ed8; color: #ffffff; font-size: 9px; font-weight: 700;
+      padding: 0 5px; display: flex; flex-direction: column; justify-content: flex-end; padding-bottom: 2px;
+    }
+    .plate-num { padding: 3px 9px; font-size: 14px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.3); border-radius: 9999px; }
+  </style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen selection:bg-blue-500 selection:text-white">
+
+  <div id="app"></div>
+
+  <!-- Firebase SDK (Compat v10) -->
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+
+  <script>
+    // --- FIREBASE REALTIME DATABASE YAPILANDIRMASI ---
+    const firebaseConfig = {
+      apiKey: "AIzaSyBApfbcWeLjcXJxPlh5E5Csc1hwqXn0Rg0",
+      authDomain: "aractakip-ea789.firebaseapp.com",
+      databaseURL: "https://aractakip-ea789-default-rtdb.asia-southeast1.firebasedatabase.app",
+      projectId: "aractakip-ea789",
+      storageBucket: "aractakip-ea789.firebasestorage.app",
+      messagingSenderId: "599717523676",
+      appId: "1:599717523676:web:f1e7124c43c936f1b90419"
+    };
+
+    let db = null;
+    let cloudConnected = false;
+
+    try {
+      firebase.initializeApp(firebaseConfig);
+      db = firebase.database();
+    } catch (e) {
+      console.error("Firebase başlatma hatası:", e);
+    }
+
+    // --- VARSAYILAN FİLO VERİSİ (31 ARAÇ) ---
+    const INITIAL_VEHICLES = [
+      // Mercedes 1318 2008 Büyük Süpürge (12 Adet)
+      { id: "v1", plate: "34 08 4500", ownership: "Özmal", type: "Büyük Süpürge", brandModel: "Mercedes 1318 2008 model", inspection: "Muaf", insuranceDays: 180, capacity: "", status: "Faal", faultReason: "", faultDate: "", faultHistory: [], brushes: { left: { date: "2026-10-15", hours: 1200, serial: "FRC-4500-SL" }, right: { date: "2026-10-15", hours: 1200, serial: "FRC-4500-SG" }, center: { date: "2026-10-15", hours: 1200, serial: "FRC-4500-OR" } }, brushLogs: [] },
+      { id: "v2", plate: "34 08 4502", ownership: "Özmal", type: "Büyük Süpürge", brandModel: "Mercedes 1318 2008 model", inspection: "Muaf", insuranceDays: 165, capacity: "", status: "Faal", faultReason: "", faultDate: "", faultHistory: [], brushes: { left: { date: "", hours: "", serial: "" }, right: { date: "", hours: "", serial: "" }, center: { date: "", hours: "", serial: "" } }, brushLogs: [] },
+      { id: "v3", plate: "34 08 4504", ownership: "Özmal", type: "Büyük Süpürge", brandModel: "Mercedes 1318 2008 model", inspection: "Muaf", insuranceDays: 142, capacity: "", status: "Faal", faultReason: "", faultDate: "", faultHistory: [], brushes: { left: { date: "", hours: "", serial: "" }, right: { date: "", hours: "", serial: "" }, center: { date: "", hours: "", serial: "" } }, brushLogs: [] },
+      { id: "v4", plate: "34 08 4506", ownership: "Özmal", type: "Büyük Süpürge", brandModel: "Mercedes 1318 2008 model", inspection: "Muaf", insuranceDays: 95, capacity: "", status: "Faal", faultReason: "", faultDate: "", faultHistory: [], brushes: { left: { date: "", hours: "", serial: "" }, right: { date: "", hours: "", serial: "" }, center: { date: "", hours: "", serial: "" } }, brushLogs: [] },
+      { id: "v5", plate: "34 08 6020", ownership: "Özmal", type: "Büyük Süpürge", brandModel: "Mercedes 1318 2008 model", inspection: "Muaf", insuranceDays: 210, capacity: "", status: "Faal", faultReason: "", faultDate: "", faultHistory: [], brushes: { left: { date: "", hours: "", serial: "" }, right: { date: "", hours: "", serial: "" }, center: { date: "", hours: "", serial: "" } }, brushLogs: [] },
+      { id: "v6", plate: "34 08 6022", ownership: "Özmal", type: "Büyük Süpürge", brandModel: "Mercedes 1318 2008 model", inspection: "Muaf", insuranceDays: 112, capacity: "", status: "Faal", faultReason: "", faultDate: "", faultHistory: [], brushes: { left: { date: "", hours: "", serial: "" }, right: { date: "", hours: "", serial: "" }, center: { date: "", hours: "", serial: "" } }, brushLogs: [] },
+      { id: "v7", plate: "34 08 6028", ownership: "Özmal", type: "Büyük Süpürge", brandModel: "Mercedes 1318 2008 model", inspection: "Muaf", insuranceDays: 74, capacity: "", status: "Faal", faultReason: "", faultDate: "", faultHistory: [], brushes: { left: { date: "", hours: "", serial: "" }, right: { date: "", hours: "", serial: "" }, center: { date: "", hours: "", serial: "" } }, brushLogs: [] },
+      { id: "v8", plate: "34 08 6030", ownership: "Özmal", type: "Büyük Süpürge", brandModel: "Mercedes 1318 2008 model", inspection: "Muaf", insuranceDays: 88, capacity: "", status: "Faal", faultReason: "", faultDate: "", faultHistory: [], brushes: { left: { date: "", hours: "", serial: "" }, right: { date: "", hours: "", serial: "" }, center: { date: "", hours: "", serial: "" } }, brushLogs: [] },
+      { id: "v9", plate: "34 08 11026", ownership: "Özmal", type: "Büyük Süpürge", brandModel: "Mercedes 1318 2008 model", inspection: "Muaf", insuranceDays: 190, capacity: "", status: "Faal", faultReason: "", faultDate: "", faultHistory: [], brushes: { left: { date: "", hours: "", serial: "" }, right: { date: "", hours: "", serial: "" }, center: { date: "", hours: "", serial: "" } }, brushLogs: [] },
+      { id: "v10", plate: "34 08 11028", ownership: "Özmal", type: "Büyük Süpürge", brandModel: "Mercedes 1318 2008 model", inspection: "Muaf", insuranceDays: 205, capacity: "", status: "Faal", faultReason: "", faultDate: "", faultHistory: [], brushes: { left: { date: "", hours: "", serial: "" }, right: { date: "", hours: "", serial: "" }, center: { date: "", hours: "", serial: "" } }, brushLogs: [] },
+      { id: "v11", plate: "34 08 11036", ownership: "Özmal", type: "Büyük Süpürge", brandModel: "Mercedes 1318 2008 model", inspection: "Muaf", insuranceDays: 130, capacity: "", status: "Faal", faultReason: "", faultDate: "", faultHistory: [], brushes: { left: { date: "", hours: "", serial: "" }, right: { date: "", hours: "", serial: "" }, center: { date: "", hours: "", serial: "" } }, brushLogs: [] },
+      { id: "v12", plate: "34 08 5998", ownership: "Özmal", type: "Büyük Süpürge", brandModel: "Mercedes 1318 2008 model", inspection: "Muaf", insuranceDays: 42, capacity: "", status: "Faal", faultReason: "", faultDate: "", faultHistory: [], brushes: { left: { date: "", hours: "", serial: "" }, right: { date: "", hours: "", serial: "" }, center: { date: "", hours: "", serial: "" } }, brushLogs: [] },
+      // Ford 2021 Büyük Süpürge Özmal (5 Adet)
+      { id: "v13", plate: "34 EVY 817", ownership: "Özmal", type: "Büyük Süpürge", brandModel: "Ford 2021 model", inspection: "120 gün", insuranceDays: 145, capacity: "", status: "Faal", faultReason: "", faultDate: "", faultHistory: [], brushes: { left: { date: "", hours: "", serial: "" }, right: { date: "", hours: "", serial: "" }, center: { date: "", hours: "", serial: "" } }, brushLogs: [] },
+      { id: "v14", plate: "34 EVY 824", ownership: "Özmal", type: "Büyük Süpürge", brandModel: "Ford 2021 model", inspection: "118 gün", insuranceDays: 145, capacity: "", status: "Faal", faultReason: "", faultDate: "", faultHistory: [], brushes: { left: { date: "", hours: "", serial: "" }, right: { date: "", hours: "", serial: "" }, center: { date: "", hours: "", serial: "" } }, brushLogs: [] },
+      { id: "v15", plate: "34 EVY 836", ownership: "Özmal", type: "Büyük Süpürge", brandModel: "Ford 2021 model", inspection: "95 gün", insuranceDays: 160, capacity: "", status: "Faal", faultReason: "", faultDate: "", faultHistory: [], brushes: { left: { date: "", hours: "", serial: "" }, right: { date: "", hours: "", serial: "" }, center: { date: "", hours: "", serial: "" } }, brushLogs: [] },
+      { id: "v16", plate: "34 EVY 838", ownership: "Özmal", type: "Büyük Süpürge", brandModel: "Ford 2021 model", inspection: "35 gün", insuranceDays: 160, capacity: "", status: "Faal", faultReason: "", faultDate: "", faultHistory: [], brushes: { left: { date: "", hours: "", serial: "" }, right: { date: "", hours: "", serial: "" }, center: { date: "", hours: "", serial: "" } }, brushLogs: [] },
+      { id: "v17", plate: "34 EVY 863", ownership: "Özmal", type: "Büyük Süpürge", brandModel: "Ford 2021 model", inspection: "110 gün", insuranceDays: 175, capacity: "", status: "Faal", faultReason: "", faultDate: "", faultHistory: [], brushes: { left: { date: "", hours: "", serial: "" }, right: { date: "", hours: "", serial: "" }, center: { date: "", hours: "", serial: "" } }, brushLogs: [] },
+      // Ford Kiralık Büyük Süpürge (2 Adet)
+      { id: "v18", plate: "34 PTD 225", ownership: "Kiralık", type: "Büyük Süpürge", brand
