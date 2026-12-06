@@ -171,14 +171,22 @@
       { id: "u_admin", username: "kadir5216", password: "100156", fullName: "Kadir (Yönetici)", role: "admin" }
     ];
 
+    const DEFAULT_BRUSH_STOCK = {
+      steelSide: 0, // Çelik Yan Fırça (Büyük Süpürge Sağ & Sol ortak)
+      center: 0,    // Orta Fırça (Büyük Süpürge)
+      ravo: 0,      // Ravo Fırçası (Küçük Süpürge)
+      logs: []
+    };
+
     let state = {
       vehicles: JSON.parse(localStorage.getItem("aractakip_vehicles")) || INITIAL_VEHICLES,
       users: JSON.parse(localStorage.getItem("aractakip_users")) || INITIAL_USERS,
+      brushStock: JSON.parse(localStorage.getItem("aractakip_brush_stock")) || { ...DEFAULT_BRUSH_STOCK, logs: [] },
       minBrushHours: Number(localStorage.getItem("aractakip_min_brush_hours")) || 100,
       currentUser: JSON.parse(sessionStorage.getItem("aractakip_session")) || null,
       search: "",
       filterType: "Tümü",
-      view: "list", // "list" | "detail" | "faultReport" | "docReport" | "brushReport"
+      view: "list", // "list" | "detail" | "faultReport" | "docReport" | "brushReport" | "stockReport"
       selectedVehicleId: null,
       activeModal: null,
       editModeAdmin: false,
@@ -187,6 +195,16 @@
       toast: null,
       confirmDialog: null
     };
+
+    // Mevcut araçları uyumlu hale getir
+    state.vehicles = state.vehicles.map(v => ({
+      ...v,
+      faultHistory: Array.isArray(v.faultHistory) ? v.faultHistory : [],
+      brushLogs: Array.isArray(v.brushLogs) ? v.brushLogs : [],
+      brushHistory: Array.isArray(v.brushHistory) ? v.brushHistory : [],
+      inspectionEndDate: v.inspectionEndDate || "",
+      insuranceEndDate: v.insuranceEndDate || ""
+    }));
 
     if (state.users.some(u => u.username === "admin")) {
       state.users = state.users.filter(u => u.username !== "admin");
@@ -400,6 +418,22 @@
         }
       });
 
+      db.ref("brushStock").on("value", (snapshot) => {
+        const val = snapshot.val();
+        if (val && typeof val === "object") {
+          state.brushStock = {
+            steelSide: Number(val.steelSide) || 0,
+            center: Number(val.center) || 0,
+            ravo: Number(val.ravo) || 0,
+            logs: Array.isArray(val.logs) ? val.logs : []
+          };
+          localStorage.setItem("aractakip_brush_stock", JSON.stringify(state.brushStock));
+          if (!isUserTyping) render();
+        } else if (val === null) {
+          db.ref("brushStock").set(state.brushStock);
+        }
+      });
+
       db.ref("settings/minBrushHours").on("value", (snapshot) => {
         const val = snapshot.val();
         if (typeof val === "number" && val > 0) {
@@ -421,6 +455,13 @@
       localStorage.setItem("aractakip_users", JSON.stringify(state.users));
       if (db) {
         db.ref("users").set(state.users).catch(err => console.error("Kullanıcı kayıt hatası:", err));
+      }
+    }
+
+    function saveBrushStock() {
+      localStorage.setItem("aractakip_brush_stock", JSON.stringify(state.brushStock));
+      if (db) {
+        db.ref("brushStock").set(state.brushStock).catch(err => console.error("Stok kayıt hatası:", err));
       }
     }
 
@@ -644,97 +685,227 @@
     }
 
     // =========================================================================
-    // FIRÇA SAYAÇ GÜNCELLEME VE DEĞİŞİMİ (OPERATÖR + YÖNETİCİ, İLERİ SAAT KORUMALI)
+    // DEPO FIRÇA STOK TAKİBİ (OTOMATİK DÜŞÜM + YÖNETİCİ STOK GİRİŞİ)
+    // =========================================================================
+    function getStockCategoryForBrush(vehicleType, brushKey) {
+      if (vehicleType === "Büyük Süpürge") {
+        if (brushKey === "left" || brushKey === "right") {
+          return { key: "steelSide", label: "Çelik Yan Fırça" };
+        }
+        if (brushKey === "center") {
+          return { key: "center", label: "Orta Fırça" };
+        }
+      }
+      if (vehicleType === "Küçük Süpürge" && brushKey === "main") {
+        return { key: "ravo", label: "Ravo Fırçası" };
+      }
+      return null;
+    }
+
+    function addBrushStockEntry(e) {
+      e.preventDefault();
+      if (state.currentUser?.role !== "admin") {
+        showToast("Depo stok girişi yalnızca Yönetici hesabına açıktır.", "error");
+        return;
+      }
+      const stockKey = document.getElementById("stk_type").value;
+      const qty = Number(document.getElementById("stk_qty").value);
+      const note = document.getElementById("stk_note").value.trim();
+
+      if (!qty || qty < 1) {
+        showToast("En az 1 adet girmelisiniz.", "error");
+        return;
+      }
+
+      const labels = {
+        steelSide: "Çelik Yan Fırça",
+        center: "Orta Fırça",
+        ravo: "Ravo Fırçası"
+      };
+
+      state.brushStock[stockKey] = (Number(state.brushStock[stockKey]) || 0) + qty;
+      if (!Array.isArray(state.brushStock.logs)) state.brushStock.logs = [];
+      state.brushStock.logs.unshift({
+        id: "sl_" + Date.now(),
+        type: "in",
+        stockKey,
+        label: labels[stockKey] || stockKey,
+        qty,
+        date: todayISO(),
+        note: note || "Depo stok girişi",
+        by: state.currentUser.fullName
+      });
+      if (state.brushStock.logs.length > 60) state.brushStock.logs = state.brushStock.logs.slice(0, 60);
+
+      isUserTyping = false;
+      saveBrushStock();
+      render();
+      showToast(`Depoya +${qty} adet ${labels[stockKey]} eklendi.`);
+    }
+
+    function removeDamagedBrushStock(e) {
+      e.preventDefault();
+      if (state.currentUser?.role !== "admin") {
+        showToast("Arızalı / kırık fırça stok düşümü yalnızca Yönetici hesabına açıktır.", "error");
+        return;
+      }
+      const stockKey = document.getElementById("dmg_stk_type").value;
+      const qty = Number(document.getElementById("dmg_stk_qty").value);
+      const reason = document.getElementById("dmg_stk_reason").value.trim();
+
+      if (!qty || qty < 1) {
+        showToast("En az 1 adet girmelisiniz.", "error");
+        return;
+      }
+      if (!reason) {
+        showToast("Lütfen arıza veya kırılma nedenini yazın.", "error");
+        return;
+      }
+
+      const labels = {
+        steelSide: "Çelik Yan Fırça",
+        center: "Orta Fırça",
+        ravo: "Ravo Fırçası"
+      };
+
+      const currentStock = Number(state.brushStock[stockKey]) || 0;
+      if (qty > currentStock) {
+        showToast(`Depoda yeterli stok yok! Mevcut ${labels[stockKey]} stoğu: ${currentStock} adet.`, "error");
+        return;
+      }
+
+      state.brushStock[stockKey] = currentStock - qty;
+      if (!Array.isArray(state.brushStock.logs)) state.brushStock.logs = [];
+      state.brushStock.logs.unshift({
+        id: "sl_" + Date.now(),
+        type: "damage",
+        stockKey,
+        label: labels[stockKey] || stockKey,
+        qty,
+        date: todayISO(),
+        note: `Arızalı / Kırık Fire: ${reason}`,
+        by: state.currentUser.fullName
+      });
+      if (state.brushStock.logs.length > 60) state.brushStock.logs = state.brushStock.logs.slice(0, 60);
+
+      isUserTyping = false;
+      saveBrushStock();
+      render();
+      showToast(`${qty} adet arızalı/kırık ${labels[stockKey]} stoktan düşüldü.`);
+    }
+
+    // =========================================================================
+    // FIRÇA SAYAÇ GÜNCELLEME, FIRÇA DEĞİŞİMİ VE GEÇMİŞ SİLME
     // =========================================================================
     function updateBrushHoursOnly(brushKey, brushLabel) {
       const v = state.vehicles.find(x => x.id === state.selectedVehicleId);
       if (!v || !v.brushes || !v.brushes[brushKey]) return;
 
+      const dateVal = document.getElementById(`b_date_${brushKey}`).value || todayISO();
       const hoursInput = document.getElementById(`b_hours_${brushKey}`).value.trim();
+
       if (hoursInput === "") {
-        showToast("Lütfen yeni sayaç saatini girin.", "error");
+        showToast("Lütfen güncel sayaç saatini girin.", "error");
         return;
       }
 
       const newHours = Number(hoursInput);
-      const prevHoursRaw = v.brushes[brushKey].hours;
-      const prevHours = prevHoursRaw !== "" && prevHoursRaw !== undefined && prevHoursRaw !== null ? Number(prevHoursRaw) : null;
+      const currentBrush = v.brushes[brushKey];
+      const prevHours = currentBrush.hours !== "" && currentBrush.hours !== undefined && currentBrush.hours !== null
+        ? Number(currentBrush.hours)
+        : null;
 
       if (isNaN(newHours) || newHours < 0) {
         showToast("Geçerli bir sayaç saati girin.", "error");
         return;
       }
-
-      // Eksi değer / geri saat koruması: Son sayaçtan ileri bir saat girilmek zorunda
       if (prevHours !== null && !isNaN(prevHours) && newHours <= prevHours) {
-        showToast(`Hatalı giriş! Yeni sayaç (${newHours} sa), son sayaçtan (${prevHours} sa) ileri olmalıdır.`, "error");
+        showToast(`Yeni sayaç saati mevcut saatten (${prevHours} sa) büyük olmalıdır.`, "error");
         return;
       }
 
-      const diffText = prevHours !== null && !isNaN(prevHours) ? ` (+${newHours - prevHours} sa)` : "";
-      const logEntry = {
-        id: "bl_" + Date.now(),
+      const actorName = state.currentUser?.fullName || "Personel";
+      const entryId = "bh_" + Date.now();
+      const text = `${formatDateTR(dateVal)} — ${brushLabel} sayaç güncellendi: ${newHours} sa`;
+
+      v.brushes[brushKey] = {
+        ...currentBrush,
+        date: dateVal,
+        hours: newHours
+      };
+
+      if (!Array.isArray(v.brushHistory)) v.brushHistory = [];
+      v.brushHistory.unshift({
+        id: entryId,
         type: "hours",
         brushKey,
         brushLabel,
-        date: todayISO(),
+        date: dateVal,
         prevHours,
         newHours,
-        by: state.currentUser.fullName,
-        text: `${todayISO()} — ${brushLabel} sayaç güncellendi: ${newHours} sa${diffText} (${state.currentUser.fullName})`
-      };
+        usedHours: null,
+        oldSerial: currentBrush.serial || "-",
+        newSerial: currentBrush.serial || "-",
+        text,
+        by: actorName
+      });
 
-      v.brushes[brushKey].hours = newHours;
       if (!Array.isArray(v.brushLogs)) v.brushLogs = [];
-      if (!Array.isArray(v.brushHistory)) v.brushHistory = [];
-      v.brushLogs.unshift(logEntry.text);
-      v.brushHistory.unshift(logEntry);
-      if (v.brushLogs.length > 30) v.brushLogs = v.brushLogs.slice(0, 30);
+      v.brushLogs.unshift(`${text} (${actorName})`);
 
       isUserTyping = false;
       saveVehicles();
       render();
-      showToast(`${brushLabel} sayacı ${newHours} saat olarak güncellendi.`);
+      showToast(`${brushLabel} sayacı ${newHours} sa olarak güncellendi.`);
     }
 
     function updateBrush(brushKey, brushLabel) {
       const v = state.vehicles.find(x => x.id === state.selectedVehicleId);
       if (!v || !v.brushes || !v.brushes[brushKey]) return;
 
-      const dateVal = document.getElementById(`b_date_${brushKey}`).value;
+      const dateVal = document.getElementById(`b_date_${brushKey}`).value || todayISO();
       const hoursInput = document.getElementById(`b_hours_${brushKey}`).value.trim();
       const serialVal = document.getElementById(`b_serial_${brushKey}`).value.trim();
 
       if (!dateVal || hoursInput === "" || !serialVal) {
-        showToast("Lütfen tarih, sayaç saati ve seri numarasını eksiksiz girin.", "error");
+        showToast("Fırça değişimi için tarih, sayaç saati ve yeni seri numarasını eksiksiz girin.", "error");
         return;
       }
 
       const newHours = Number(hoursInput);
-      const prevData = { ...v.brushes[brushKey] };
-      const prevHours = prevData.hours !== "" && prevData.hours !== undefined && prevData.hours !== null ? Number(prevData.hours) : null;
+      const currentBrush = v.brushes[brushKey];
+      const prevHours = currentBrush.hours !== "" && currentBrush.hours !== undefined && currentBrush.hours !== null
+        ? Number(currentBrush.hours)
+        : null;
 
       if (isNaN(newHours) || newHours < 0) {
         showToast("Geçerli bir sayaç saati girin.", "error");
         return;
       }
-
-      // Eksi değer / geri saat koruması: Son sayaçtan ileri bir saat girilmek zorunda
       if (prevHours !== null && !isNaN(prevHours) && newHours <= prevHours) {
-        showToast(`Hatalı giriş engellendi! Yeni sayaç (${newHours} sa), son sayaçtan (${prevHours} sa) ileri olmalıdır.`, "error");
+        showToast(`Değişim sayaç saati önceki saatten (${prevHours} sa) büyük olmalıdır.`, "error");
         return;
       }
 
-      let usedHours = null;
-      let logNote = `${dateVal} — ${brushLabel} değişti (Sayaç: ${newHours} sa, Seri No: ${serialVal})`;
-      if (prevHours !== null && !isNaN(prevHours)) {
-        usedHours = newHours - prevHours;
-        const earlyTag = usedHours < state.minBrushHours ? ` [⚠️ ERKEN AŞINMA <${state.minBrushHours} sa]` : "";
-        logNote = `Son ${brushLabel.toLowerCase()}nın kullanıldığı süre ${usedHours} saat${earlyTag} (${dateVal} | Sayaç: ${prevHours} → ${newHours} sa, Seri No: ${serialVal})`;
-      }
+      const usedHours = (prevHours !== null && !isNaN(prevHours)) ? (newHours - prevHours) : null;
+      const oldSerial = currentBrush.serial || "-";
+      const actorName = state.currentUser?.fullName || "Personel";
+      const stockInfo = getStockCategoryForBrush(v.type, brushKey);
 
-      const historyEntry = {
-        id: "bh_" + Date.now(),
+      const text = usedHours !== null
+        ? `${formatDateTR(dateVal)} — ${brushLabel} değişti (Kullanım: ${usedHours} sa | Sayaç: ${prevHours} → ${newHours} sa | Çıkan: ${oldSerial} → Takılan: ${serialVal})`
+        : `${formatDateTR(dateVal)} — ${brushLabel} takıldı (Sayaç: ${newHours} sa | Seri No: ${serialVal})`;
+
+      v.brushes[brushKey] = {
+        date: dateVal,
+        hours: newHours,
+        serial: serialVal
+      };
+
+      const entryId = "bh_" + Date.now();
+      if (!Array.isArray(v.brushHistory)) v.brushHistory = [];
+      v.brushHistory.unshift({
+        id: entryId,
         type: "replace",
         brushKey,
         brushLabel,
@@ -742,78 +913,121 @@
         prevHours,
         newHours,
         usedHours,
-        oldSerial: prevData.serial || "-",
+        oldSerial,
         newSerial: serialVal,
-        prevDate: prevData.date || "",
-        by: state.currentUser.fullName,
-        text: logNote
-      };
+        stockKey: stockInfo ? stockInfo.key : null,
+        text,
+        by: actorName
+      });
 
-      v.brushes[brushKey] = { date: dateVal, hours: newHours, serial: serialVal };
       if (!Array.isArray(v.brushLogs)) v.brushLogs = [];
-      if (!Array.isArray(v.brushHistory)) v.brushHistory = [];
-      v.brushLogs.unshift(logNote);
-      v.brushHistory.unshift(historyEntry);
-      if (v.brushLogs.length > 30) v.brushLogs = v.brushLogs.slice(0, 30);
+      v.brushLogs.unshift(`${text} (${actorName})`);
+
+      // Depo stoktan otomatik 1 adet düş
+      if (stockInfo) {
+        const currentQty = Number(state.brushStock[stockInfo.key]) || 0;
+        state.brushStock[stockInfo.key] = Math.max(0, currentQty - 1);
+        if (!Array.isArray(state.brushStock.logs)) state.brushStock.logs = [];
+        state.brushStock.logs.unshift({
+          id: "sl_" + Date.now(),
+          type: "out",
+          stockKey: stockInfo.key,
+          label: stockInfo.label,
+          qty: 1,
+          date: dateVal,
+          note: `${v.plate} — ${brushLabel} değişimi (Seri: ${serialVal})`,
+          by: actorName
+        });
+        if (state.brushStock.logs.length > 60) state.brushStock.logs = state.brushStock.logs.slice(0, 60);
+        saveBrushStock();
+      }
 
       isUserTyping = false;
       saveVehicles();
       render();
-      if (usedHours !== null && usedHours < state.minBrushHours) {
-        showToast(`${brushLabel} değişti (Kullanım: ${usedHours} sa — Garanti eşiği altı, iade raporuna işlendi).`, "error");
-      } else {
-        showToast(`${brushLabel} kaydı işlendi.`);
-      }
+      showToast(`${brushLabel} değişimi kaydedildi${stockInfo ? ` (${stockInfo.label} stoğundan 1 adet düşüldü)` : ''}.`);
     }
 
-    // Yönetici Yetkili Son İşlemi Sil / Geri Al
     function deleteBrushHistoryEntry(vehicleId, entryId) {
-      if (state.currentUser.role !== "admin") {
-        showToast("Kayıt silme / geri alma yalnızca Yönetici hesabına açıktır.", "error");
+      if (state.currentUser?.role !== "admin") {
+        showToast("Kayıt silme işlemi yalnızca Yönetici hesabına açıktır.", "error");
         return;
       }
       const v = state.vehicles.find(x => x.id === vehicleId);
       if (!v || !Array.isArray(v.brushHistory)) return;
-      const entry = v.brushHistory.find(e => e.id === entryId);
-      if (!entry) return;
+
+      const idx = v.brushHistory.findIndex(e => e.id === entryId);
+      if (idx === -1) return;
+      const target = v.brushHistory[idx];
 
       state.confirmDialog = {
-        title: "Fırça Kaydını Sil / Geri Al",
-        desc: `"${entry.text}" kaydını silmek istiyor musunuz? Fırçanın sayacı ve seri numarası bir önceki değerine geri döndürülecektir.`,
+        title: "Fırça Kaydını Sil ve Geri Al",
+        desc: `Bu kaydı silmek istiyor musunuz? Son kayıt ise fırça sayacı önceki değerine döner${target.type === 'replace' && target.stockKey ? ' ve depo stoğuna +1 adet iade edilir' : ''}.`,
         onConfirm: () => {
-          if (v.brushes && v.brushes[entry.brushKey]) {
-            if (entry.type === "replace") {
-              v.brushes[entry.brushKey] = {
-                date: entry.prevDate || "",
-                hours: entry.prevHours !== null && entry.prevHours !== undefined ? entry.prevHours : "",
-                serial: entry.oldSerial === "-" ? "" : (entry.oldSerial || "")
+          // Eğer silinen kayıt ilgili fırçanın en son kaydı ise önceki sayaç ve seri no'yu geri yükle
+          const sameBrushEntries = v.brushHistory.filter(e => e.brushKey === target.brushKey);
+          if (sameBrushEntries.length > 0 && sameBrushEntries[0].id === target.id && v.brushes && v.brushes[target.brushKey]) {
+            const prevEntry = sameBrushEntries[1];
+            if (prevEntry) {
+              v.brushes[target.brushKey] = {
+                date: prevEntry.date || "",
+                hours: prevEntry.newHours ?? "",
+                serial: prevEntry.newSerial && prevEntry.newSerial !== "-" ? prevEntry.newSerial : ""
               };
-            } else if (entry.type === "hours") {
-              v.brushes[entry.brushKey].hours = entry.prevHours !== null && entry.prevHours !== undefined ? entry.prevHours : "";
+            } else {
+              v.brushes[target.brushKey] = {
+                date: "",
+                hours: target.prevHours ?? "",
+                serial: target.oldSerial && target.oldSerial !== "-" ? target.oldSerial : ""
+              };
             }
           }
-          v.brushHistory = v.brushHistory.filter(e => e.id !== entryId);
-          v.brushLogs = (v.brushLogs || []).filter(t => t !== entry.text);
+
+          // Fırça değişim kaydıysa depo stoğuna +1 iade et
+          if (target.type === "replace" && target.stockKey) {
+            const labels = { steelSide: "Çelik Yan Fırça", center: "Orta Fırça", ravo: "Ravo Fırçası" };
+            state.brushStock[target.stockKey] = (Number(state.brushStock[target.stockKey]) || 0) + 1;
+            if (!Array.isArray(state.brushStock.logs)) state.brushStock.logs = [];
+            state.brushStock.logs.unshift({
+              id: "sl_" + Date.now(),
+              type: "in",
+              stockKey: target.stockKey,
+              label: labels[target.stockKey] || target.stockKey,
+              qty: 1,
+              date: todayISO(),
+              note: `${v.plate} hatalı fırça kaydı iptali (Stok iade)`,
+              by: state.currentUser.fullName
+            });
+            saveBrushStock();
+          }
+
+          v.brushHistory.splice(idx, 1);
+          if (Array.isArray(v.brushLogs) && v.brushLogs.length > idx) {
+            v.brushLogs.splice(idx, 1);
+          }
+
+          isUserTyping = false;
           saveVehicles();
-          showToast("Kayıt silindi ve fırça sayacı bir önceki değerine döndürüldü.");
+          showToast("Fırça kaydı silindi ve geri alındı.");
         }
       };
       render();
     }
 
     function deleteFaultHistoryEntry(vehicleId, index) {
-      if (state.currentUser.role !== "admin") {
+      if (state.currentUser?.role !== "admin") {
         showToast("Arıza geçmişi silme yalnızca Yönetici hesabına açıktır.", "error");
         return;
       }
       const v = state.vehicles.find(x => x.id === vehicleId);
-      if (!v || !Array.isArray(v.faultHistory) || !v.faultHistory[index]) return;
+      if (!v || !Array.isArray(v.faultHistory)) return;
 
       state.confirmDialog = {
-        title: "Geçmiş Arıza Kaydını Sil",
-        desc: `"${v.faultHistory[index].reason}" kaydını geçmiş listesinden silmek istiyor musunuz?`,
+        title: "Arıza Geçmişi Kaydını Sil",
+        desc: "Seçilen geçmiş arıza kaydını kalıcı olarak silmek istiyor musunuz?",
         onConfirm: () => {
           v.faultHistory.splice(index, 1);
+          isUserTyping = false;
           saveVehicles();
           showToast("Geçmiş arıza kaydı silindi.");
         }
@@ -821,17 +1035,114 @@
       render();
     }
 
-    function deleteVehicle(vehicleId) {
+    // =========================================================================
+    // SIFIRLAMA VE ARAÇ SİLME İŞLEMLERİ
+    // =========================================================================
+    function resetAllFleetData() {
+      if (state.currentUser?.username !== "kadir5216") {
+        showToast("Tüm filo verilerini sıfırlama yetkisi yalnızca ana yönetici (kadir5216) hesabına aittir.", "error");
+        return;
+      }
+
+      state.confirmDialog = {
+        title: "🧹 Tüm Filo Operasyon Verilerini Sıfırla",
+        desc: "Tüm araçların plaka, marka/model, sigorta ve muayene bilgileri KORUNARAK; fırça sayaçları, seri numaraları, fırça geçmişleri, arıza geçmişleri ve depo stokları sıfırlanacaktır. Operasyon ekibi tertemiz ekranda başlayacaktır. Onaylıyor musunuz?",
+        confirmLabel: "Evet, Tüm Filoyu Sıfırla",
+        onConfirm: () => {
+          state.vehicles = state.vehicles.map(v => {
+            let cleanBrushes = null;
+            if (v.type === "Büyük Süpürge") {
+              cleanBrushes = {
+                left: { date: "", hours: "", serial: "" },
+                right: { date: "", hours: "", serial: "" },
+                center: { date: "", hours: "", serial: "" }
+              };
+            } else if (v.type === "Küçük Süpürge") {
+              cleanBrushes = {
+                main: { date: "", hours: "", serial: "" }
+              };
+            }
+            return {
+              ...v,
+              status: "Faal",
+              faultReason: "",
+              faultDate: "",
+              faultHistory: [],
+              brushes: cleanBrushes,
+              brushLogs: [],
+              brushHistory: []
+            };
+          });
+
+          state.brushStock = {
+            steelSide: 0,
+            center: 0,
+            ravo: 0,
+            logs: []
+          };
+
+          isUserTyping = false;
+          saveVehicles();
+          saveBrushStock();
+          showToast("Tüm filo operasyon verileri ve depo stokları sıfırlandı.");
+        }
+      };
+      render();
+    }
+
+    function resetSingleVehicleData(vehicleId) {
       if (state.currentUser?.role !== "admin") {
-        showToast("Araç silme yalnızca Yönetici hesabına açıktır.", "error");
+        showToast("Araç verilerini sıfırlama yalnızca Yönetici hesabına açıktır.", "error");
         return;
       }
       const v = state.vehicles.find(x => x.id === vehicleId);
       if (!v) return;
 
       state.confirmDialog = {
-        title: "Aracı Filodan Sil",
-        desc: `${v.plate} (${v.brandModel}) plakalı aracı kalıcı olarak silmek istiyor musunuz? Bu işlem geri alınamaz.`,
+        title: "🔄 Aracın Verilerini Sıfırla",
+        desc: `${v.plate} plakalı aracın künye, sigorta ve muayene bilgileri KORUNARAK; fırça sayaçları, seri numaraları, fırça geçmişi ve arıza geçmişi sıfırlanacaktır. Onaylıyor musunuz?`,
+        confirmLabel: "Evet, Aracı Sıfırla",
+        onConfirm: () => {
+          if (v.type === "Büyük Süpürge") {
+            v.brushes = {
+              left: { date: "", hours: "", serial: "" },
+              right: { date: "", hours: "", serial: "" },
+              center: { date: "", hours: "", serial: "" }
+            };
+          } else if (v.type === "Küçük Süpürge") {
+            v.brushes = {
+              main: { date: "", hours: "", serial: "" }
+            };
+          } else {
+            v.brushes = null;
+          }
+          v.status = "Faal";
+          v.faultReason = "";
+          v.faultDate = "";
+          v.faultHistory = [];
+          v.brushLogs = [];
+          v.brushHistory = [];
+
+          isUserTyping = false;
+          saveVehicles();
+          showToast(`${v.plate} plakalı aracın operasyon verileri sıfırlandı.`);
+        }
+      };
+      render();
+    }
+
+    function deleteVehicle(vehicleId) {
+      if (state.currentUser?.role !== "admin") {
+        showToast("Araç silme işlemi yalnızca Yönetici hesabına açıktır.", "error");
+        return;
+      }
+      const v = state.vehicles.find(x => x.id === vehicleId);
+      if (!v) return;
+
+      state.confirmDialog = {
+        title: "🗑️ Aracı Filodan Sil",
+        desc: `${v.plate} (${v.brandModel}) plakalı aracı filodan kalıcı olarak silmek istiyor musunuz? Bu işlem geri alınamaz.`,
+        confirmLabel: "Evet, Aracı Sil",
         onConfirm: () => {
           state.vehicles = state.vehicles.filter(x => x.id !== vehicleId);
           state.selectedVehicleId = null;
@@ -1097,6 +1408,7 @@
       }
 
       const isAdmin = state.currentUser.role === "admin";
+      const isMainAdmin = state.currentUser.username === "kadir5216";
       const totalCount = state.vehicles.length;
       const faultyCount = state.vehicles.filter(v => v.status === "Arızalı").length;
       const activeCount = totalCount - faultyCount;
@@ -1111,25 +1423,29 @@
         r => r.usedHours !== null && r.usedHours < state.minBrushHours
       ).length;
 
+      const totalBrushStockCount = (Number(state.brushStock.steelSide) || 0) + (Number(state.brushStock.center) || 0) + (Number(state.brushStock.ravo) || 0);
+
       let mainContentHTML = "";
       if (state.view === "detail" && state.selectedVehicleId) {
         const selectedVehicle = state.vehicles.find(v => v.id === state.selectedVehicleId);
         mainContentHTML = selectedVehicle
           ? renderVehicleDetailPage(selectedVehicle, isAdmin)
-          : renderMainListSection(isAdmin, totalCount, activeCount, faultyCount, warningCount, earlyBrushCount);
+          : renderMainListSection(isAdmin, totalCount, activeCount, faultyCount, warningCount, earlyBrushCount, totalBrushStockCount);
       } else if (state.view === "faultReport") {
         mainContentHTML = renderFaultReportPage(isAdmin);
       } else if (state.view === "docReport") {
         mainContentHTML = renderDocReportPage(isAdmin);
       } else if (state.view === "brushReport") {
         mainContentHTML = renderBrushReportPage(isAdmin);
+      } else if (state.view === "stockReport") {
+        mainContentHTML = renderStockReportPage(isAdmin);
       } else {
-        mainContentHTML = renderMainListSection(isAdmin, totalCount, activeCount, faultyCount, warningCount, earlyBrushCount);
+        mainContentHTML = renderMainListSection(isAdmin, totalCount, activeCount, faultyCount, warningCount, earlyBrushCount, totalBrushStockCount);
       }
 
       app.innerHTML = `
         ${toastHTML}
-        <!-- Üst Menü (Mobil / Yedek butonu kaldırıldı) -->
+        <!-- Üst Menü -->
         <header class="sticky top-0 z-30 bg-slate-900/95 backdrop-blur border-b border-slate-800">
           <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-center gap-3">
@@ -1151,9 +1467,13 @@
               </div>
             </div>
             <div class="flex items-center gap-2 flex-wrap">
+              <button onclick="setView('stockReport')" class="px-3 py-1.5 bg-indigo-950/80 hover:bg-indigo-900/80 text-indigo-200 border border-indigo-700/60 text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer transition">📦 Depo Stok (${totalBrushStockCount})</button>
               ${isAdmin ? `
                 <button onclick="state.activeModal='addVehicle'; render();" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer transition"><span>+</span> Yeni Araç</button>
                 <button onclick="state.activeModal='users'; render();" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer transition">👥 Kullanıcılar</button>
+              ` : ''}
+              ${isMainAdmin ? `
+                <button onclick="resetAllFleetData()" class="px-3 py-1.5 bg-amber-950/80 hover:bg-amber-900/80 text-amber-200 border border-amber-700/60 text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer transition">🧹 Tüm Filoyu Sıfırla</button>
               ` : ''}
               <button onclick="handleLogout()" class="px-3 py-1.5 bg-red-950/70 hover:bg-red-900/70 text-red-200 border border-red-800/60 text-xs font-semibold rounded-lg cursor-pointer transition">Çıkış</button>
             </div>
@@ -1184,8 +1504,8 @@
                 <span>💾 Kaydet</span>
               </button>
             ` : `
-              <button onclick="setView('brushReport')" class="flex-1 py-2.5 px-3 rounded-xl bg-blue-600 text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer">
-                <span>🧹 Fırça Raporu</span>
+              <button onclick="setView('stockReport')" class="flex-1 py-2.5 px-3 rounded-xl bg-indigo-600 text-xs font-bold text-white flex items-center justify-center gap-1.5 cursor-pointer">
+                <span>📦 Depo Stok</span>
               </button>
             `}
           </div>
@@ -1195,7 +1515,7 @@
       const tabs = [
         { id: "list", label: "Araçlar", icon: "🚛" },
         { id: "faultReport", label: "Arızalı", icon: "⚠️" },
-        { id: "docReport", label: "Evraklar", icon: "📋" },
+        { id: "stockReport", label: "Depo Stok", icon: "📦" },
         { id: "brushReport", label: "Fırça / İade", icon: "🧹" }
       ];
 
@@ -1214,7 +1534,7 @@
     // =========================================================================
     // ANA LİSTE EKRANI
     // =========================================================================
-    function renderMainListSection(isAdmin, totalCount, activeCount, faultyCount, warningCount, earlyBrushCount) {
+    function renderMainListSection(isAdmin, totalCount, activeCount, faultyCount, warningCount, earlyBrushCount, totalBrushStockCount) {
       const categories = ["Tümü", "Büyük Süpürge", "Küçük Süpürge", "Yıkama Aracı", "Kurtarıcı Aracı"];
       const filteredRaw = state.vehicles.filter(v => {
         const q = state.search.toLowerCase();
@@ -1228,8 +1548,8 @@
 
       return `
         <main class="max-w-7xl mx-auto px-4 py-6 space-y-6 mobile-bottom-pad">
-          <!-- 5 Özet Kartı -->
-          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
+          <!-- Özet Kartları -->
+          <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-3.5">
             <button onclick="state.filterType='Tümü'; render();" class="text-left bg-slate-900 hover:bg-slate-850 border border-slate-800 rounded-2xl p-4 cursor-pointer transition">
               <div class="text-xs text-slate-400 font-medium">Toplam Araç</div>
               <div class="text-3xl font-extrabold text-white mt-1">${totalCount}</div>
@@ -1260,13 +1580,22 @@
               <div class="text-[11px] text-slate-400 mt-1">45 gün altı kalanlar</div>
             </button>
 
-            <button onclick="setView('brushReport')" class="col-span-2 sm:col-span-1 text-left bg-slate-900 hover:bg-slate-850 border border-purple-500/35 hover:border-purple-400 rounded-2xl p-4 cursor-pointer transition group">
+            <button onclick="setView('brushReport')" class="text-left bg-slate-900 hover:bg-slate-850 border border-purple-500/35 hover:border-purple-400 rounded-2xl p-4 cursor-pointer transition group">
               <div class="flex items-center justify-between">
                 <span class="text-xs text-purple-300 font-medium">Fırça Ömür / İade</span>
                 <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 group-hover:bg-purple-500 group-hover:text-white transition">İade →</span>
               </div>
               <div class="text-3xl font-extrabold text-purple-400 mt-1">${earlyBrushCount}</div>
               <div class="text-[11px] text-slate-400 mt-1">&lt;${state.minBrushHours} sa garanti altı</div>
+            </button>
+
+            <button onclick="setView('stockReport')" class="text-left bg-slate-900 hover:bg-slate-850 border border-indigo-500/35 hover:border-indigo-400 rounded-2xl p-4 cursor-pointer transition group">
+              <div class="flex items-center justify-between">
+                <span class="text-xs text-indigo-300 font-medium">Depo Fırça Stok</span>
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 group-hover:bg-indigo-500 group-hover:text-white transition">Stok →</span>
+              </div>
+              <div class="text-3xl font-extrabold text-indigo-400 mt-1">${totalBrushStockCount}</div>
+              <div class="text-[11px] text-slate-400 mt-1">Yan: ${state.brushStock.steelSide} • Orta: ${state.brushStock.center} • Ravo: ${state.brushStock.ravo}</div>
             </button>
           </div>
 
@@ -1355,6 +1684,7 @@
               ${isAdmin
                 ? `<div class="flex items-center gap-2 flex-wrap">
                     <button onclick="state.editModeAdmin=!state.editModeAdmin; render();" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 cursor-pointer">${state.editModeAdmin ? 'Düzenlemeyi İptal Et' : '✏️ Tarih & Künye Düzenle'}</button>
+                    <button type="button" onclick="resetSingleVehicleData('${v.id}')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-950/80 hover:bg-blue-900 text-blue-300 border border-blue-700/60 cursor-pointer">🔄 Aracın Verilerini Sıfırla</button>
                     <button type="button" onclick="deleteVehicle('${v.id}')" class="px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-950/80 hover:bg-rose-900 text-rose-300 border border-rose-700/60 cursor-pointer">🗑️ Aracı Sil</button>
                    </div>`
                 : `<span class="text-[11px] px-2.5 py-1 rounded-lg bg-slate-800 text-amber-300 font-medium">🔒 Yalnızca yönetici değiştirebilir</span>`}
@@ -1441,7 +1771,7 @@
               <div class="flex items-center justify-between flex-wrap gap-2">
                 <div>
                   <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">🧹 Fırça Değişimi & Sayaç Saati Girişi</h3>
-                  <p class="text-[11px] text-slate-400 mt-0.5">Hatalı girişi önlemek için yalnızca son sayaçtan ileri bir saat girilebilir.</p>
+                  <p class="text-[11px] text-slate-400 mt-0.5">Değişim kaydedildiğinde ilgili fırça depo stoğundan otomatik 1 adet eksilir.</p>
                 </div>
                 <span class="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-semibold text-emerald-300">✓ Operatör & Yönetici Açık</span>
               </div>
@@ -1463,7 +1793,10 @@
                   <ul class="space-y-2 text-xs">
                     ${brushHistoryList.slice(0, 10).map(entry => `
                       <li class="p-2.5 rounded-xl bg-slate-950 border border-slate-800 text-slate-200 leading-relaxed flex items-start justify-between gap-2">
-                        <span>${escapeHtml(entry.text)}</span>
+                        <div>
+                          <div>${escapeHtml(entry.text)}</div>
+                          ${entry.by ? `<div class="text-[11px] text-blue-300 mt-1">👤 İşlemi Yapan: <strong>${escapeHtml(entry.by)}</strong></div>` : ''}
+                        </div>
                         ${isAdmin ? `<button onclick="deleteBrushHistoryEntry('${v.id}', '${entry.id}')" class="shrink-0 px-2 py-1 rounded-lg bg-rose-950 hover:bg-rose-900 text-rose-300 text-[10px] font-bold cursor-pointer" title="Kaydı Sil / Geri Al">🗑️ Sil</button>` : ''}
                       </li>
                     `).join("")}
@@ -1750,7 +2083,7 @@
                         <div class="plate-badge"><span class="plate-tr">TR</span><span class="plate-num">${escapeHtml(r.plate)}</span></div>
                         <div>
                           <div class="text-sm font-bold text-white">${escapeHtml(r.brushLabel)} • ${escapeHtml(r.vehicleType)}</div>
-                          <div class="text-xs text-slate-400">Tarih: ${formatDateTR(r.date)} ${r.by ? `• İşlemi Yapan: ${escapeHtml(r.by)}` : ''}</div>
+                          <div class="text-xs text-slate-400">Tarih: ${formatDateTR(r.date)} ${r.by ? `• İşlemi Yapan: <strong class="text-blue-300">${escapeHtml(r.by)}</strong>` : ''}</div>
                         </div>
                       </div>
                       <span class="px-3 py-1 rounded-full text-xs font-extrabold ${isEarly ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40' : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'}">
@@ -1767,6 +2100,139 @@
               }).join("")}
             </div>
           `}
+        </main>
+      `;
+    }
+
+    // =========================================================================
+    // 8. DEPO FIRÇA STOK TAKİP EKRANI (OTOMATİK DÜŞÜM + STOK GİRİŞİ)
+    // =========================================================================
+    function renderStockReportPage(isAdmin) {
+      const stk = state.brushStock;
+      const cards = [
+        {
+          key: "steelSide",
+          title: "Çelik Yan Fırça",
+          desc: "Büyük Süpürge (Sağ & Sol fırça değişiminde otomatik 1 adet eksilir)",
+          count: Number(stk.steelSide) || 0,
+          accent: "blue"
+        },
+        {
+          key: "center",
+          title: "Orta Fırça",
+          desc: "Büyük Süpürge (Orta fırça değişiminde otomatik 1 adet eksilir)",
+          count: Number(stk.center) || 0,
+          accent: "purple"
+        },
+        {
+          key: "ravo",
+          title: "Ravo Fırçası",
+          desc: "Küçük Süpürge (Ravo fırça değişiminde otomatik 1 adet eksilir)",
+          count: Number(stk.ravo) || 0,
+          accent: "emerald"
+        }
+      ];
+
+      return `
+        <main class="max-w-5xl mx-auto px-4 py-5 space-y-5 mobile-bottom-pad">
+          <div class="flex items-center justify-between gap-3 flex-wrap">
+            <button onclick="setView('list')" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs sm:text-sm font-bold cursor-pointer">← Araç Listesi</button>
+          </div>
+
+          <div class="bg-slate-900 border border-indigo-500/35 rounded-2xl p-5 space-y-4">
+            <div>
+              <h1 class="text-lg sm:text-xl font-extrabold text-white">📦 Depo Yedek Fırça Stok Takibi</h1>
+              <p class="text-xs text-slate-400 mt-1">Araç üzerinde fırça değişimi kaydedildiğinde ilgili stok otomatik 1 adet düşer.</p>
+            </div>
+
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+              ${cards.map(c => {
+                const isLow = c.count <= 3;
+                return `
+                  <div class="bg-slate-950 border ${isLow ? 'border-amber-600/50' : 'border-slate-800'} rounded-2xl p-4 flex flex-col justify-between gap-2">
+                    <div class="flex items-center justify-between">
+                      <span class="text-sm font-bold text-white">${c.title}</span>
+                      <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold ${isLow ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'}">${c.count === 0 ? 'Stok Yok' : (isLow ? 'Kritik Seviye' : 'Yeterli')}</span>
+                    </div>
+                    <div class="text-3xl font-extrabold ${c.count === 0 ? 'text-rose-400' : 'text-white'}">${c.count} <span class="text-xs font-normal text-slate-400">adet</span></div>
+                    <p class="text-[11px] text-slate-400 leading-relaxed">${c.desc}</p>
+                  </div>
+                `;
+              }).join("")}
+            </div>
+          </div>
+
+          ${isAdmin ? `
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+                <h2 class="text-xs font-bold uppercase tracking-wider text-emerald-400">➕ Depoya Yeni Fırça Stok Girişi (Yönetici)</h2>
+                <form onsubmit="addBrushStockEntry(event)" class="space-y-3 text-xs">
+                  <div>
+                    <label class="text-slate-400 block mb-1">Fırça Cinsi</label>
+                    <select id="stk_type" class="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white">
+                      <option value="steelSide">Çelik Yan Fırça (Büyük Süpürge)</option>
+                      <option value="center">Orta Fırça (Büyük Süpürge)</option>
+                      <option value="ravo">Ravo Fırçası (Küçük Süpürge)</option>
+                    </select>
+                  </div>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label class="text-slate-400 block mb-1">Gelen Adet</label>
+                      <input id="stk_qty" type="number" min="1" required placeholder="Örn: 20" class="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white" />
+                    </div>
+                    <div>
+                      <label class="text-slate-400 block mb-1">Açıklama / İrsaliye Notu</label>
+                      <input id="stk_note" type="text" placeholder="Örn: Tedarikçi teslimatı" class="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white" />
+                    </div>
+                  </div>
+                  <button type="submit" class="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl cursor-pointer transition">+ Stoğa Ekle</button>
+                </form>
+              </div>
+
+              <div class="bg-slate-900 border border-rose-500/35 rounded-2xl p-5 space-y-3">
+                <h2 class="text-xs font-bold uppercase tracking-wider text-rose-400">➖ Arızalı / Kırık Fırça Stoktan Düş (Yönetici)</h2>
+                <form onsubmit="removeDamagedBrushStock(event)" class="space-y-3 text-xs">
+                  <div>
+                    <label class="text-slate-400 block mb-1">Arızalı / Kırık Fırça Cinsi</label>
+                    <select id="dmg_stk_type" class="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white">
+                      <option value="steelSide">Çelik Yan Fırça (Büyük Süpürge)</option>
+                      <option value="center">Orta Fırça (Büyük Süpürge)</option>
+                      <option value="ravo">Ravo Fırçası (Küçük Süpürge)</option>
+                    </select>
+                  </div>
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label class="text-slate-400 block mb-1">Düşülecek Adet</label>
+                      <input id="dmg_stk_qty" type="number" min="1" required placeholder="Örn: 1" class="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white" />
+                    </div>
+                    <div>
+                      <label class="text-slate-400 block mb-1">Arıza / Kırılma Nedeni *</label>
+                      <input id="dmg_stk_reason" type="text" required placeholder="Örn: Göbek kırık / Üretim hatası" class="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white" />
+                    </div>
+                  </div>
+                  <button type="submit" class="w-full py-2.5 px-4 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl cursor-pointer transition">➖ Stoktan Düş (Fire / Hasarlı)</button>
+                </form>
+              </div>
+            </div>
+          ` : ''}
+
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
+            <h2 class="text-xs font-bold uppercase tracking-wider text-slate-400">📋 Depo Giriş / Çıkış Hareketleri</h2>
+            ${Array.isArray(stk.logs) && stk.logs.length > 0 ? `
+              <ul class="space-y-2 text-xs">
+                ${stk.logs.slice(0, 25).map(item => `
+                  <li class="p-3 rounded-xl bg-slate-950 border ${item.type === 'damage' ? 'border-rose-700/50' : 'border-slate-800'} flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <span class="font-bold ${item.type === 'in' ? 'text-emerald-400' : (item.type === 'damage' ? 'text-amber-400' : 'text-rose-400')}">${item.type === 'in' ? `+${item.qty} Giriş` : (item.type === 'damage' ? `-${item.qty} Hasarlı/Fire` : `-${item.qty} Araç Değişimi`)}</span>
+                      <span class="text-white font-semibold ml-1.5">${escapeHtml(item.label)}</span>
+                      <span class="text-slate-400 ml-1.5">• ${escapeHtml(item.note)}</span>
+                    </div>
+                    <div class="text-[11px] text-slate-400">${formatDateTR(item.date)} • <strong class="text-slate-300">${escapeHtml(item.by || '-')}</strong></div>
+                  </li>
+                `).join("")}
+              </ul>
+            ` : `<p class="text-xs text-slate-500">Henüz depo stok hareketi bulunmuyor.</p>`}
+          </div>
         </main>
       `;
     }
@@ -1849,7 +2315,7 @@
             <p class="text-xs sm:text-sm text-slate-300 leading-relaxed">${escapeHtml(dlg.desc)}</p>
             <div class="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-800">
               <button onclick="state.confirmDialog=null; render();" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 cursor-pointer">Vazgeç</button>
-              <button onclick="const fn=state.confirmDialog.onConfirm; state.confirmDialog=null; fn(); render();" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white cursor-pointer">Evet, Sil / Geri Al</button>
+              <button onclick="const fn=state.confirmDialog.onConfirm; state.confirmDialog=null; fn(); render();" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-bold text-white cursor-pointer">${escapeHtml(dlg.confirmLabel || 'Evet, Onayla')}</button>
             </div>
           </div>
         </div>
