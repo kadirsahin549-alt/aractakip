@@ -195,6 +195,62 @@
       };
     }
 
+    function normalizeVehicleRecord(raw, idx) {
+      if (!raw || typeof raw !== "object") return null;
+      const type = raw.type || "Büyük Süpürge";
+      const defaultBrushLabels = {
+        sol: "Sol Fırça",
+        sag: "Sağ Fırça",
+        orta: "Orta Fırça",
+        ana: "Süpürge Fırçası"
+      };
+
+      let normalizedBrushes = {};
+      if (raw.brushes && typeof raw.brushes === "object") {
+        Object.keys(raw.brushes).forEach((k) => {
+          const b = raw.brushes[k] || {};
+          normalizedBrushes[k] = {
+            label: b.label || b.name || defaultBrushLabels[k] || "Fırça",
+            hours: Number(b.hours ?? b.saat ?? 0) || 0,
+            serialNo: b.serialNo || b.serial || b.seriNo || "-",
+            lastChangeDate: b.lastChangeDate || b.date || b.tarih || ""
+          };
+        });
+      } else if (type === "Büyük Süpürge") {
+        normalizedBrushes = {
+          sol: { label: "Sol Fırça", hours: 0, serialNo: "-", lastChangeDate: "" },
+          sag: { label: "Sağ Fırça", hours: 0, serialNo: "-", lastChangeDate: "" },
+          orta: { label: "Orta Fırça", hours: 0, serialNo: "-", lastChangeDate: "" }
+        };
+      } else if (type === "Küçük Süpürge") {
+        normalizedBrushes = {
+          ana: { label: "Süpürge Fırçası", hours: 0, serialNo: "-", lastChangeDate: "" }
+        };
+      }
+
+      return {
+        ...raw,
+        id: raw.id || `v_${idx + 1}`,
+        plate: raw.plate || raw.plaka || "-",
+        ownership: raw.ownership || raw.mulkiyet || "Özmal",
+        type,
+        model: raw.model || raw.brand || raw.marka || "",
+        status: raw.status || "active",
+        faultReason: raw.faultReason || raw.arizaNedeni || "",
+        faultStartDate: raw.faultStartDate || raw.arizaTarihi || "",
+        insuranceDate: raw.insuranceDate || raw.sigortaTarihi || raw.insurance || "",
+        inspectionDate: raw.inspectionDate || raw.muayeneTarihi || raw.inspection || "",
+        brushes: normalizedBrushes,
+        brushHistory: Array.isArray(raw.brushHistory) ? raw.brushHistory : (raw.brushHistory ? Object.values(raw.brushHistory) : []),
+        faultHistory: Array.isArray(raw.faultHistory) ? raw.faultHistory : (raw.faultHistory ? Object.values(raw.faultHistory) : [])
+      };
+    }
+
+    function normalizeVehicleList(list) {
+      if (!Array.isArray(list)) return [];
+      return list.map((item, idx) => normalizeVehicleRecord(item, idx)).filter(Boolean);
+    }
+
     const INITIAL_VEHICLES = [
       createVehicle("v1", "34 08 4500", "Özmal", "Büyük Süpürge", "Mercedes Axor 1824", "2026-11-15", "2026-10-20"),
       createVehicle("v2", "34 08 4501", "Özmal", "Büyük Süpürge", "Mercedes Axor 1824", "2026-11-15", "2026-10-20"),
@@ -280,7 +336,7 @@
         const raw = localStorage.getItem("aractakip_vehicles");
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+          if (Array.isArray(parsed) && parsed.length > 0) return normalizeVehicleList(parsed);
         }
       } catch (e) {}
       return INITIAL_VEHICLES;
@@ -439,14 +495,18 @@
     // =========================================================================
     if (db) {
       db.ref(".info/connected").on("value", (snap) => {
-        cloudConnected = !!snap.val();
-        if (!isUserTyping) render();
+        if (snap.val() === true) {
+          cloudConnected = true;
+          if (!isUserTyping) render();
+        }
       });
 
       db.ref("vehicles").on("value", (snap) => {
+        cloudConnected = true;
         const val = snap.val();
         if (val) {
-          const list = Array.isArray(val) ? val.filter(Boolean) : Object.values(val).filter(Boolean);
+          const rawList = Array.isArray(val) ? val.filter(Boolean) : Object.values(val).filter(Boolean);
+          const list = normalizeVehicleList(rawList);
           if (list.length > 0) {
             state.vehicles = list;
             localStorage.setItem("aractakip_vehicles", JSON.stringify(state.vehicles));
@@ -461,6 +521,7 @@
       });
 
       db.ref("users").on("value", (snap) => {
+        cloudConnected = true;
         const val = snap.val();
         if (val) {
           const list = Array.isArray(val) ? val.filter(Boolean) : Object.values(val).filter(Boolean);
@@ -475,6 +536,7 @@
       });
 
       db.ref("brushStock").on("value", (snap) => {
+        cloudConnected = true;
         const val = snap.val();
         if (val && typeof val === "object") {
           state.brushStock = {
@@ -489,6 +551,7 @@
       });
 
       db.ref("settings/minBrushHours").on("value", (snap) => {
+        cloudConnected = true;
         const val = snap.val();
         if (val !== null && !isNaN(Number(val))) {
           state.minBrushHours = Number(val);
@@ -1267,14 +1330,16 @@
               const insDays = daysUntil(v.insuranceDate);
               const inspDays = daysUntil(v.inspectionDate);
               const minDocDays = Math.min(insDays, inspDays);
+              const hasDocDate = Boolean(v.insuranceDate || v.inspectionDate);
               const brushKeys = v.brushes ? Object.keys(v.brushes) : [];
+              const defaultLabels = { sol: "Sol Fırça", sag: "Sağ Fırça", orta: "Orta Fırça", ana: "Süpürge Fırçası" };
 
               return `
                 <div onclick="openVehicleDetail('${v.id}')" class="bg-slate-900 border ${isFaulty ? 'border-red-800/80' : 'border-slate-800 hover:border-blue-600/60'} rounded-2xl p-4 shadow-lg cursor-pointer transition flex flex-col justify-between gap-3">
                   <div class="flex items-start justify-between gap-2">
                     <div>
                       ${renderPlate(v.plate)}
-                      <div class="text-xs font-bold text-slate-200 mt-2">${v.model}</div>
+                      ${v.model ? `<div class="text-xs font-bold text-slate-200 mt-2">${v.model}</div>` : '<div class="mt-2"></div>'}
                       <div class="text-[11px] text-slate-400">${v.type} • ${v.ownership}</div>
                     </div>
                     <span class="px-2.5 py-1 rounded-full text-[11px] font-extrabold ${isFaulty ? 'bg-red-950 text-red-300 border border-red-700/70' : 'bg-emerald-950 text-emerald-300 border border-emerald-700/70'}">
@@ -1292,7 +1357,7 @@
                     <div class="grid grid-cols-${brushKeys.length} gap-1.5 bg-slate-950/90 border border-slate-800/80 rounded-xl p-2">
                       ${brushKeys.map(k => `
                         <div class="text-center">
-                          <div class="text-[10px] text-slate-400 truncate">${v.brushes[k].label}</div>
+                          <div class="text-[10px] text-slate-400 truncate">${v.brushes[k].label || defaultLabels[k] || 'Fırça'}</div>
                           <div class="text-xs font-extrabold text-blue-300">${v.brushes[k].hours || 0} sa</div>
                         </div>
                       `).join("")}
@@ -1304,8 +1369,8 @@
                   `}
 
                   <div class="flex items-center justify-between text-[11px] pt-2 border-t border-slate-800/80">
-                    <span class="${minDocDays <= 30 ? 'text-amber-300 font-bold' : 'text-slate-400'}">
-                      Evrak: ${minDocDays < 0 ? 'Süresi Dolmuş!' : minDocDays + ' gün kaldı'}
+                    <span class="${hasDocDate && minDocDays <= 30 ? 'text-amber-300 font-bold' : 'text-slate-400'}">
+                      ${!hasDocDate ? 'Evrak: Tarih girilmedi' : (minDocDays < 0 ? 'Evrak: Süresi Dolmuş!' : `Evrak: ${minDocDays} gün kaldı`)}
                     </span>
                     <span class="text-blue-400 font-bold">Detay / İşlem →</span>
                   </div>
@@ -1344,7 +1409,7 @@
               <div class="flex items-center gap-3">
                 ${renderPlate(v.plate, true)}
                 <div>
-                  <h2 class="text-base sm:text-lg font-extrabold text-white">${v.model}</h2>
+                  ${v.model ? `<h2 class="text-base sm:text-lg font-extrabold text-white">${v.model}</h2>` : ''}
                   <p class="text-xs text-slate-400">${v.type} • ${v.ownership}</p>
                 </div>
               </div>
@@ -1356,11 +1421,11 @@
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-950 border border-slate-800 rounded-xl p-3.5 text-xs">
               <div>
                 <span class="text-slate-400">Trafik Sigortası Bitiş:</span>
-                <strong class="ml-1 ${daysUntil(v.insuranceDate) <= 30 ? 'text-amber-300' : 'text-white'}">${formatTRDate(v.insuranceDate)} (${daysUntil(v.insuranceDate)} gün)</strong>
+                <strong class="ml-1 ${v.insuranceDate && daysUntil(v.insuranceDate) <= 30 ? 'text-amber-300' : 'text-white'}">${v.insuranceDate ? `${formatTRDate(v.insuranceDate)} (${daysUntil(v.insuranceDate)} gün)` : 'Belirtilmedi'}</strong>
               </div>
               <div>
                 <span class="text-slate-400">Araç Muayene Bitiş:</span>
-                <strong class="ml-1 ${daysUntil(v.inspectionDate) <= 30 ? 'text-amber-300' : 'text-white'}">${formatTRDate(v.inspectionDate)} (${daysUntil(v.inspectionDate)} gün)</strong>
+                <strong class="ml-1 ${v.inspectionDate && daysUntil(v.inspectionDate) <= 30 ? 'text-amber-300' : 'text-white'}">${v.inspectionDate ? `${formatTRDate(v.inspectionDate)} (${daysUntil(v.inspectionDate)} gün)` : 'Belirtilmedi'}</strong>
               </div>
             </div>
 
