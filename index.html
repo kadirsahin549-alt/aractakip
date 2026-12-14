@@ -1178,12 +1178,16 @@
 
       const dateVal = document.getElementById(`b_date_${brushKey}`).value || todayISO();
       const hoursInput = document.getElementById(`b_hours_${brushKey}`).value.trim();
-      const serialVal = document.getElementById(`b_serial_${brushKey}`).value.trim();
+      const serialInput = document.getElementById(`b_serial_${brushKey}`).value.trim();
+      const isSerialRequired = brushKey !== "center";
+      const serialVal = serialInput || (isSerialRequired ? "" : "-");
       const reasonVal = document.getElementById(`b_reason_${brushKey}`)?.value || "Normal Aşınma";
       const noteVal = document.getElementById(`b_note_${brushKey}`)?.value.trim() || "";
 
-      if (!dateVal || hoursInput === "" || !serialVal) {
-        showToast("Fırça değişimi için tarih, sayaç saati ve yeni seri numarasını eksiksiz girin.", "error");
+      if (!dateVal || hoursInput === "" || (isSerialRequired && !serialVal)) {
+        showToast(isSerialRequired
+          ? "Fırça değişimi için tarih, sayaç saati ve yeni seri numarasını eksiksiz girin."
+          : "Orta fırça değişimi için tarih ve sayaç saatini girin.", "error");
         return;
       }
 
@@ -2363,6 +2367,7 @@
     function renderBrushCard(key, label, data) {
       const currentHours = data.hours !== "" && data.hours !== undefined && data.hours !== null ? Math.round(Number(data.hours)) : null;
       const minNext = currentHours !== null && !isNaN(currentHours) ? currentHours + 1 : 1;
+      const serialPlaceholder = key === "center" ? "Takılan Fırça Seri No (Opsiyonel)" : "Takılan Fırça Seri No";
 
       return `
         <div class="bg-slate-950 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
@@ -2377,7 +2382,7 @@
           <div class="pt-2 border-t border-slate-800 space-y-2">
             <input id="b_date_${key}" type="date" value="${todayISO()}" class="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white" />
             <input id="b_hours_${key}" type="number" step="1" min="${minNext}" placeholder="Değişim Sayacı (Min: ${minNext})" class="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white" />
-            <input id="b_serial_${key}" type="text" placeholder="Takılan Fırça Seri No" class="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white" />
+            <input id="b_serial_${key}" type="text" placeholder="${serialPlaceholder}" class="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white" />
             <select id="b_reason_${key}" class="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-slate-200">
               <option value="Normal Aşınma">Değişim Nedeni: Normal Aşınma</option>
               <option value="Üretim Hatası">Değişim Nedeni: Üretim Hatası (İade)</option>
