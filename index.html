@@ -129,6 +129,8 @@
   <!-- QR Kod Üretici & Kamera Okuyucu Kütüphaneleri -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
   <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <!-- Doğrudan PDF Tutanak Oluşturucu -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
 
   <script>
     // =========================================================================
@@ -154,7 +156,6 @@
       console.error("Firebase başlatma hatası:", e);
     }
 
-    // Sabit Kategori Sıralaması (İç plaka sıralamaları korunur)
     const CATEGORY_ORDER = {
       "Büyük Süpürge": 1,
       "Küçük Süpürge": 2,
@@ -162,7 +163,6 @@
       "Kurtarıcı Aracı": 4
     };
 
-    // Orijinal 31 Araç Listesi
     const INITIAL_VEHICLES = [
       { id: "v1", plate: "34 08 4500", ownership: "Özmal", type: "Büyük Süpürge", brandModel: "Mercedes 1318 2008 model", inspection: "Muaf", inspectionEndDate: "", insuranceDays: 180, insuranceEndDate: "", capacity: "", status: "Faal", faultReason: "", faultDate: "", faultHistory: [], brushes: { left: { date: "2026-10-15", hours: 1200, serial: "FRC-4500-SL" }, right: { date: "2026-10-15", hours: 1200, serial: "FRC-4500-SG" }, center: { date: "2026-10-15", hours: 1200, serial: "FRC-4500-OR" } }, brushLogs: [], brushHistory: [] },
       { id: "v2", plate: "34 08 4502", ownership: "Özmal", type: "Büyük Süpürge", brandModel: "Mercedes 1318 2008 model", inspection: "Muaf", inspectionEndDate: "", insuranceDays: 165, insuranceEndDate: "", capacity: "", status: "Faal", faultReason: "", faultDate: "", faultHistory: [], brushes: { left: { date: "", hours: "", serial: "" }, right: { date: "", hours: "", serial: "" }, center: { date: "", hours: "", serial: "" } }, brushLogs: [], brushHistory: [] },
@@ -208,67 +208,203 @@
       logs: []
     };
 
-    function normalizePlate(str) {
-      return String(str || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-    }
+    const urlParams = new URLSearchParams(window.location.search);
+    const initialQrPlate = (urlParams.get("arac") || "").trim();
 
-    function getQrTargetPlateFromUrl() {
-      try {
-        const params = new URLSearchParams(window.location.search);
-        const aracParam = params.get("arac");
-        return aracParam ? aracParam.trim() : null;
-      } catch (e) {
-        return null;
-      }
+    let savedUser = null;
+    try {
+      savedUser = JSON.parse(localStorage.getItem("aractakip_persistent_user")) || JSON.parse(sessionStorage.getItem("aractakip_session")) || null;
+    } catch (e) {
+      savedUser = null;
     }
-
-    function loadSavedSession() {
-      try {
-        const raw = localStorage.getItem("aractakip_session") || sessionStorage.getItem("aractakip_session");
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (parsed && parsed.username) return parsed;
-        }
-      } catch (e) {}
-      return null;
-    }
-
-    let html5QrScanner = null;
 
     let state = {
       vehicles: JSON.parse(localStorage.getItem("aractakip_vehicles")) || INITIAL_VEHICLES,
       users: JSON.parse(localStorage.getItem("aractakip_users")) || INITIAL_USERS,
       brushStock: JSON.parse(localStorage.getItem("aractakip_brush_stock")) || { ...DEFAULT_BRUSH_STOCK, logs: [] },
       minBrushHours: Number(localStorage.getItem("aractakip_min_brush_hours")) || 100,
-      currentUser: loadSavedSession(),
-      pendingQrPlate: getQrTargetPlateFromUrl(),
+      currentUser: savedUser,
+      pendingQrPlate: initialQrPlate,
       search: "",
       filterType: "Tümü",
-      view: "list", // "list" | "detail" | "faultReport" | "docReport" | "brushReport" | "stockReport" | "qrPrint"
+      view: "list",
       selectedVehicleId: null,
       activeModal: null,
       editModeAdmin: false,
       docFilterMode: "urgent",
       brushFilterMode: "early",
+      brushTypeFilter: "Tümü",
+      brushReasonFilter: "Tümü",
+      brushSearch: "",
+      brushDateFrom: "",
+      brushDateTo: "",
       toast: null,
       confirmDialog: null
     };
 
-    state.vehicles = state.vehicles.map(v => ({
-      ...v,
-      faultHistory: Array.isArray(v.faultHistory) ? v.faultHistory : [],
-      brushLogs: Array.isArray(v.brushLogs) ? v.brushLogs : [],
-      brushHistory: Array.isArray(v.brushHistory) ? v.brushHistory : [],
-      inspectionEndDate: v.inspectionEndDate || "",
-      insuranceEndDate: v.insuranceEndDate || ""
-    }));
+    function normalizePlateKey(str) {
+      return String(str || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    }
 
-    if (state.users.some(u => u.username === "admin")) {
-      state.users = state.users.filter(u => u.username !== "admin");
-      if (!state.users.some(u => u.username === "kadir5216")) {
-        state.users.unshift(INITIAL_USERS[0]);
+    function normalizeVehicle(v) {
+      const brandModel = v.brandModel || v.model || v.vehicleModel || v.brand || "-";
+      const ownership = v.ownership || "Özmal";
+      const type = v.type || "Büyük Süpürge";
+      let brushes = v.brushes || null;
+
+      if (brushes && typeof brushes === "object") {
+        const normalizedBrushes = {};
+        if (brushes.left || brushes.sol) {
+          const b = brushes.left || brushes.sol;
+          normalizedBrushes.left = { date: b.date || "", hours: b.hours ?? "", serial: b.serial || "" };
+        }
+        if (brushes.right || brushes.sag) {
+          const b = brushes.right || brushes.sag;
+          normalizedBrushes.right = { date: b.date || "", hours: b.hours ?? "", serial: b.serial || "" };
+        }
+        if (brushes.center || brushes.orta) {
+          const b = brushes.center || brushes.orta;
+          normalizedBrushes.center = { date: b.date || "", hours: b.hours ?? "", serial: b.serial || "" };
+        }
+        if (brushes.main || brushes.ana || brushes.ravo) {
+          const b = brushes.main || brushes.ana || brushes.ravo;
+          normalizedBrushes.main = { date: b.date || "", hours: b.hours ?? "", serial: b.serial || "" };
+        }
+        brushes = Object.keys(normalizedBrushes).length > 0 ? normalizedBrushes : null;
       }
-      localStorage.setItem("aractakip_users", JSON.stringify(state.users));
+
+      return {
+        ...v,
+        brandModel,
+        ownership,
+        type,
+        brushes,
+        faultHistory: Array.isArray(v.faultHistory) ? v.faultHistory : [],
+        brushLogs: Array.isArray(v.brushLogs) ? v.brushLogs : [],
+        brushHistory: Array.isArray(v.brushHistory) ? v.brushHistory : [],
+        inspectionEndDate: v.inspectionEndDate || "",
+        insuranceEndDate: v.insuranceEndDate || ""
+      };
+    }
+
+    state.vehicles = state.vehicles.map(normalizeVehicle);
+
+    // =========================================================================
+    // QR KOD YÖNLENDİRME VE KAMERA OKUYUCU
+    // =========================================================================
+    let html5QrInstance = null;
+
+    function resolvePendingQrNavigation(shouldRender = true) {
+      if (!state.currentUser || !state.pendingQrPlate) return false;
+      const targetKey = normalizePlateKey(state.pendingQrPlate);
+      const matched = state.vehicles.find(v => normalizePlateKey(v.plate) === targetKey);
+      state.pendingQrPlate = "";
+
+      if (window.history && window.history.replaceState) {
+        const cleanUrl = window.location.pathname;
+        window.history.replaceState({}, document.title, cleanUrl);
+      }
+
+      if (matched) {
+        state.selectedVehicleId = matched.id;
+        state.editModeAdmin = false;
+        state.view = "detail";
+        if (shouldRender) render();
+        showToast(`${matched.plate} plakalı araç QR kod ile açıldı.`);
+        return true;
+      } else {
+        if (shouldRender) render();
+        showToast("Okutulan QR koda ait araç bulunamadı.", "error");
+        return false;
+      }
+    }
+
+    function extractPlateFromQrText(rawText) {
+      const text = String(rawText || "").trim();
+      try {
+        if (text.startsWith("http://") || text.startsWith("https://")) {
+          const u = new URL(text);
+          const p = u.searchParams.get("arac");
+          if (p) return p.trim();
+        }
+      } catch (e) {}
+      if (text.includes("arac=")) {
+        const part = text.split("arac=")[1].split("&")[0];
+        return decodeURIComponent(part).trim();
+      }
+      return text;
+    }
+
+    function openQrScannerModal() {
+      state.activeModal = "qrScanner";
+      render();
+      setTimeout(() => {
+        const readerEl = document.getElementById("qr-reader");
+        const statusEl = document.getElementById("qr-camera-status");
+        if (!readerEl || typeof Html5Qrcode === "undefined") {
+          if (statusEl) statusEl.textContent = "Kamera modülü yüklenemedi. Telefonunuzun kendi kamerasıyla da QR kodu okutabilirsiniz.";
+          return;
+        }
+        try {
+          html5QrInstance = new Html5Qrcode("qr-reader");
+          html5QrInstance.start(
+            { facingMode: "environment" },
+            { fps: 10, qrbox: { width: 220, height: 220 } },
+            (decodedText) => {
+              const plate = extractPlateFromQrText(decodedText);
+              closeQrScannerModal();
+              state.pendingQrPlate = plate;
+              resolvePendingQrNavigation(true);
+            },
+            () => {}
+          ).catch(() => {
+            if (statusEl) statusEl.textContent = "Kamera izni verilmedi veya cihaz kamerası bulunamadı. Telefonunuzun normal kamerasıyla da QR kodu okutabilirsiniz.";
+          });
+        } catch (err) {
+          if (statusEl) statusEl.textContent = "Kamera başlatılamadı.";
+        }
+      }, 150);
+    }
+
+    function closeQrScannerModal() {
+      if (html5QrInstance) {
+        try {
+          html5QrInstance.stop().then(() => html5QrInstance.clear()).catch(() => {});
+        } catch (e) {}
+        html5QrInstance = null;
+      }
+      state.activeModal = null;
+      render();
+    }
+
+    function openQrPrintPage() {
+      if (state.currentUser?.username !== "kadir5216") {
+        showToast("QR kod oluşturma yetkisi yalnızca ana yönetici (kadir5216) hesabına aittir.", "error");
+        return;
+      }
+      setView("qrPrint");
+      setTimeout(renderAllQrCodesOnSheet, 100);
+    }
+
+    function renderAllQrCodesOnSheet() {
+      if (typeof QRCode === "undefined") return;
+      const baseUrl = window.location.origin + window.location.pathname;
+      const sorted = getSortedVehicles(state.vehicles);
+      sorted.forEach(v => {
+        const box = document.getElementById(`qr-code-box-${v.id}`);
+        if (box) {
+          box.innerHTML = "";
+          const qrUrl = `${baseUrl}?arac=${encodeURIComponent(v.plate)}`;
+          new QRCode(box, {
+            text: qrUrl,
+            width: 165,
+            height: 165,
+            colorDark: "#000000",
+            colorLight: "#ffffff",
+            correctLevel: QRCode.CorrectLevel.M
+          });
+        }
+      });
     }
 
     // =========================================================================
@@ -312,6 +448,13 @@
     // =========================================================================
     // TARİH VE KALAN GÜN HESAPLAMA YARDIMCILARI
     // =========================================================================
+    function formatBrushHours(val, includeUnit = true) {
+      if (val === null || val === undefined || val === "" || isNaN(Number(val))) return "-";
+      const num = Number(val);
+      const rounded = num <= 0 ? 0 : Math.max(1, Math.round(num));
+      return includeUnit ? `${rounded} saat` : `${rounded}`;
+    }
+
     function todayISO() {
       return new Date().toISOString().split("T")[0];
     }
@@ -344,6 +487,15 @@
     }
 
     function getVehicleInsuranceInfo(v) {
+      if (v.ownership === "Kiralık") {
+        return {
+          hasDate: false,
+          endDate: "",
+          days: null,
+          isSpecial: true,
+          label: "Kiralık"
+        };
+      }
       if (v.insuranceEndDate) {
         const rem = daysUntilDate(v.insuranceEndDate);
         return {
@@ -367,8 +519,61 @@
         hasDate: false,
         endDate: "",
         days: null,
-        isSpecial: true,
-        label: v.ownership === "Kiralık" ? "Kiralık" : "Muaf"
+        isSpecial: false,
+        isMissing: true,
+        label: "Girilmedi"
+      };
+    }
+
+    function getVehicleInspectionInfo(v) {
+      if (v.ownership === "Kiralık" || String(v.inspection || "").trim() === "Kiralık") {
+        return {
+          hasDate: false,
+          endDate: "",
+          days: null,
+          isSpecial: true,
+          label: "Kiralık"
+        };
+      }
+      if (String(v.inspection || "").trim() === "Muaf") {
+        return {
+          hasDate: false,
+          endDate: "",
+          days: null,
+          isSpecial: true,
+          label: "Muaf"
+        };
+      }
+      if (v.inspectionEndDate) {
+        const rem = daysUntilDate(v.inspectionEndDate);
+        return {
+          hasDate: true,
+          endDate: v.inspectionEndDate,
+          days: rem,
+          isSpecial: false,
+          label: rem < 0 ? `${Math.abs(rem)} gün geçti` : `${rem} gün`
+        };
+      }
+      const raw = String(v.inspection || "").trim();
+      if (raw.toLowerCase().includes("gün")) {
+        const num = parseInt(raw, 10);
+        if (!isNaN(num)) {
+          return {
+            hasDate: false,
+            endDate: "",
+            days: num,
+            isSpecial: false,
+            label: `${num} gün`
+          };
+        }
+      }
+      return {
+        hasDate: false,
+        endDate: "",
+        days: null,
+        isSpecial: false,
+        isMissing: true,
+        label: "Girilmedi"
       };
     }
 
@@ -418,22 +623,13 @@
     // =========================================================================
     // FIREBASE BULUT SENKRONİZASYONU
     // =========================================================================
-    function normalizeVehicle(v) {
-      return {
-        ...v,
-        faultHistory: Array.isArray(v.faultHistory) ? v.faultHistory : [],
-        brushLogs: Array.isArray(v.brushLogs) ? v.brushLogs : [],
-        brushHistory: Array.isArray(v.brushHistory) ? v.brushHistory : [],
-        inspectionEndDate: v.inspectionEndDate || "",
-        insuranceEndDate: v.insuranceEndDate || ""
-      };
-    }
-
     function initCloudSync() {
       if (!db) return;
       db.ref(".info/connected").on("value", (snap) => {
-        cloudConnected = snap.val() === true;
-        if (!isUserTyping) render();
+        if (snap.val() === true) {
+          cloudConnected = true;
+          if (!isUserTyping) render();
+        }
       });
 
       db.ref("vehicles").on("value", (snapshot) => {
@@ -448,9 +644,13 @@
           state.vehicles = normalized;
           localStorage.setItem("aractakip_vehicles", JSON.stringify(state.vehicles));
           if (state.currentUser && state.pendingQrPlate) {
-            resolvePendingQrNavigation(false);
+            resolvePendingQrNavigation(true);
+            return;
           }
           render();
+          if (state.view === "qrPrint") {
+            setTimeout(renderAllQrCodesOnSheet, 80);
+          }
         } else if (val === null) {
           db.ref("vehicles").set(state.vehicles);
         }
@@ -473,6 +673,7 @@
       });
 
       db.ref("brushStock").on("value", (snapshot) => {
+        cloudConnected = true;
         const val = snapshot.val();
         if (val && typeof val === "object") {
           state.brushStock = {
@@ -549,121 +750,8 @@
     }
 
     // =========================================================================
-    // QR KOD VE OTURUM YÖNETİMİ
+    // OTURUM VE GÖRÜNÜM GEÇİŞLERİ (KALICI OTURUM + QR YÖNLENDİRME)
     // =========================================================================
-    function resolvePendingQrNavigation(shouldRender = true) {
-      if (!state.pendingQrPlate || !state.currentUser) return false;
-      const targetNorm = normalizePlate(state.pendingQrPlate);
-      const foundVehicle = state.vehicles.find(v => normalizePlate(v.plate) === targetNorm);
-      state.pendingQrPlate = null;
-      try {
-        window.history.replaceState({}, document.title, window.location.pathname);
-      } catch (e) {}
-
-      if (foundVehicle) {
-        state.selectedVehicleId = foundVehicle.id;
-        state.editModeAdmin = false;
-        state.view = "detail";
-        showToast(`${foundVehicle.plate} QR kodu ile açıldı.`);
-        if (shouldRender) render();
-        return true;
-      } else {
-        showToast("Okutulan QR koda ait araç bulunamadı.", "error");
-        if (shouldRender) render();
-        return false;
-      }
-    }
-
-    function openQrScannerModal() {
-      state.activeModal = "qrScanner";
-      render();
-      setTimeout(startQrScanner, 80);
-    }
-
-    function closeQrScannerModal() {
-      stopQrScanner();
-      state.activeModal = null;
-      render();
-    }
-
-    function startQrScanner() {
-      const readerEl = document.getElementById("qr-reader");
-      if (!readerEl || typeof Html5Qrcode === "undefined") return;
-      try {
-        html5QrScanner = new Html5Qrcode("qr-reader");
-        html5QrScanner.start(
-          { facingMode: "environment" },
-          { fps: 10, qrbox: { width: 220, height: 220 } },
-          (decodedText) => {
-            handleDecodedQrText(decodedText);
-          },
-          () => {}
-        ).catch(() => {
-          const statusEl = document.getElementById("qr-camera-status");
-          if (statusEl) {
-            statusEl.innerHTML = `<span class="text-amber-300">Kamera erişimi sağlanamadı. Lütfen kamera iznini kontrol edin.</span>`;
-          }
-        });
-      } catch (e) {
-        console.error(e);
-      }
-    }
-
-    function stopQrScanner() {
-      if (html5QrScanner) {
-        try {
-          html5QrScanner.stop().then(() => {
-            html5QrScanner.clear();
-          }).catch(() => {});
-        } catch (e) {}
-        html5QrScanner = null;
-      }
-    }
-
-    function handleDecodedQrText(text) {
-      let extractedPlate = text;
-      try {
-        if (text.includes("?")) {
-          const urlObj = new URL(text);
-          const p = urlObj.searchParams.get("arac");
-          if (p) extractedPlate = p;
-        }
-      } catch (e) {}
-
-      const norm = normalizePlate(extractedPlate);
-      const found = state.vehicles.find(v => normalizePlate(v.plate) === norm);
-      if (found) {
-        stopQrScanner();
-        state.activeModal = null;
-        openVehicle(found.id);
-        showToast(`${found.plate} aracı açıldı.`);
-      }
-    }
-
-    function getQrUrlForPlate(plate) {
-      const base = window.location.origin + window.location.pathname;
-      const cleanParam = String(plate || "").trim().replace(/\s+/g, "-");
-      return `${base}?arac=${encodeURIComponent(cleanParam)}`;
-    }
-
-    function renderAllQrCodesOnPrintPage() {
-      if (typeof QRCode === "undefined") return;
-      const sorted = getSortedVehicles(state.vehicles);
-      sorted.forEach((v) => {
-        const box = document.getElementById(`qr-code-box-${v.id}`);
-        if (box && box.innerHTML.trim() === "") {
-          new QRCode(box, {
-            text: getQrUrlForPlate(v.plate),
-            width: 145,
-            height: 145,
-            colorDark: "#000000",
-            colorLight: "#ffffff",
-            correctLevel: QRCode.CorrectLevel.M
-          });
-        }
-      });
-    }
-
     function handleLogin(e) {
       e.preventDefault();
       const u = document.getElementById("loginUser").value.trim();
@@ -673,10 +761,13 @@
         isUserTyping = false;
         state.currentUser = found;
         state.view = "list";
-        localStorage.setItem("aractakip_session", JSON.stringify(found));
+        localStorage.setItem("aractakip_persistent_user", JSON.stringify(found));
         sessionStorage.setItem("aractakip_session", JSON.stringify(found));
-        resolvePendingQrNavigation(false);
-        render();
+        if (state.pendingQrPlate) {
+          resolvePendingQrNavigation(true);
+        } else {
+          render();
+        }
         window.scrollTo({ top: 0, behavior: "smooth" });
       } else {
         showToast("Kullanıcı adı veya şifre hatalı!", "error");
@@ -685,12 +776,11 @@
 
     function handleLogout() {
       isUserTyping = false;
-      stopQrScanner();
       state.currentUser = null;
       state.selectedVehicleId = null;
       state.activeModal = null;
       state.view = "list";
-      localStorage.removeItem("aractakip_session");
+      localStorage.removeItem("aractakip_persistent_user");
       sessionStorage.removeItem("aractakip_session");
       render();
     }
@@ -703,6 +793,9 @@
         state.editModeAdmin = false;
       }
       render();
+      if (viewName === "qrPrint") {
+        setTimeout(renderAllQrCodesOnSheet, 100);
+      }
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
 
@@ -732,8 +825,53 @@
     }
 
     // =========================================================================
-    // YÖNETİCİ İŞLEMLERİ: ARAÇ KÜNYE / SİGORTA / MUAYENE / ARIZA / KAYIT SİLME
+    // YÖNETİCİ İŞLEMLERİ: ARAÇ KÜNYE / SİGORTA / MUAYENE / ARIZA
     // =========================================================================
+    function addOneYearToDateISO(baseIsoStr) {
+      const parts = (baseIsoStr || "").split("T")[0].split("-");
+      const d = parts.length === 3
+        ? new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]))
+        : new Date();
+      d.setFullYear(d.getFullYear() + 1);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      return `${y}-${m}-${day}`;
+    }
+
+    function renewVehicleDocOneYear(vehicleId, docType) {
+      if (state.currentUser.role !== "admin") {
+        showToast("Sigorta ve muayene tarihleri yalnızca Yönetici tarafından yenilenebilir.", "error");
+        return;
+      }
+      const v = state.vehicles.find(x => x.id === vehicleId);
+      if (!v) return;
+
+      if (docType === "insurance") {
+        const base = v.insuranceEndDate || todayISO();
+        const nextDate = addOneYearToDateISO(base);
+        v.insuranceEndDate = nextDate;
+        v.insuranceDays = daysUntilDate(nextDate);
+        saveVehicles();
+        render();
+        showToast(`${v.plate} sigorta bitiş tarihi +1 yıl (${formatDateTR(nextDate)}) olarak güncellendi.`);
+      } else if (docType === "inspection") {
+        const rawInsp = String(v.inspection || "").trim().toLowerCase();
+        if (rawInsp === "muaf" || rawInsp === "kiralık" || v.ownership === "Kiralık") {
+          showToast("Muaf veya Kiralık araçlarda muayene yenilemesi yapılmaz.", "error");
+          return;
+        }
+        const base = v.inspectionEndDate || todayISO();
+        const nextDate = addOneYearToDateISO(base);
+        v.inspectionEndDate = nextDate;
+        const rem = daysUntilDate(nextDate);
+        v.inspection = rem < 0 ? `${Math.abs(rem)} gün geçti` : `${rem} gün`;
+        saveVehicles();
+        render();
+        showToast(`${v.plate} muayene bitiş tarihi +1 yıl (${formatDateTR(nextDate)}) olarak güncellendi.`);
+      }
+    }
+
     function saveAdminVehicleMeta(e) {
       e.preventDefault();
       if (state.currentUser.role !== "admin") {
@@ -748,23 +886,27 @@
       v.type = document.getElementById("adm_type").value;
       v.brandModel = document.getElementById("adm_brandModel").value.trim();
 
+      const inspStatusVal = document.getElementById("adm_inspectionStatus").value;
       const inspDateVal = document.getElementById("adm_inspectionEndDate").value;
-      const inspTextVal = document.getElementById("adm_inspection").value.trim();
-      v.inspectionEndDate = inspDateVal || "";
-      if (inspDateVal) {
-        const rem = daysUntilDate(inspDateVal);
-        v.inspection = rem < 0 ? `${Math.abs(rem)} gün geçti` : `${rem} gün`;
+      if (inspStatusVal === "Muaf" || inspStatusVal === "Kiralık") {
+        v.inspectionEndDate = "";
+        v.inspection = inspStatusVal;
       } else {
-        v.inspection = inspTextVal || "Muaf";
+        v.inspectionEndDate = inspDateVal || "";
+        if (inspDateVal) {
+          const rem = daysUntilDate(inspDateVal);
+          v.inspection = rem < 0 ? `${Math.abs(rem)} gün geçti` : `${rem} gün`;
+        } else {
+          v.inspection = "Tarih Girilmedi";
+        }
       }
 
       const insDateVal = document.getElementById("adm_insuranceEndDate").value;
-      const insDaysVal = document.getElementById("adm_insuranceDays").value.trim();
       v.insuranceEndDate = insDateVal || "";
       if (insDateVal) {
         v.insuranceDays = daysUntilDate(insDateVal);
       } else {
-        v.insuranceDays = insDaysVal === "" ? null : Number(insDaysVal);
+        v.insuranceDays = null;
       }
 
       v.capacity = document.getElementById("adm_capacity").value.trim();
@@ -860,14 +1002,14 @@
     function getStockCategoryForBrush(vehicleType, brushKey) {
       if (vehicleType === "Büyük Süpürge") {
         if (brushKey === "left" || brushKey === "right") {
-          return { key: "steelSide", label: "Çelik Yan Fırça" };
+          return { key: "steelSide", label: "Çelik Yan Fırça", qty: 1 };
         }
         if (brushKey === "center") {
-          return { key: "center", label: "Orta Fırça" };
+          return { key: "center", label: "Orta Fırça", qty: 1 };
         }
       }
       if (vehicleType === "Küçük Süpürge" && brushKey === "main") {
-        return { key: "ravo", label: "Ravo Fırçası" };
+        return { key: "ravo", label: "Ravo Fırçası", qty: 2 };
       }
       return null;
     }
@@ -979,24 +1121,25 @@
         return;
       }
 
-      const newHours = Number(hoursInput);
+      const rawHours = Number(hoursInput);
       const currentBrush = v.brushes[brushKey];
       const prevHours = currentBrush.hours !== "" && currentBrush.hours !== undefined && currentBrush.hours !== null
-        ? Number(currentBrush.hours)
+        ? Math.round(Number(currentBrush.hours))
         : null;
 
-      if (isNaN(newHours) || newHours < 0) {
+      if (isNaN(rawHours) || rawHours < 0) {
         showToast("Geçerli bir sayaç saati girin.", "error");
         return;
       }
+      const newHours = rawHours === 0 ? 0 : Math.max(1, Math.round(rawHours));
       if (prevHours !== null && !isNaN(prevHours) && newHours <= prevHours) {
-        showToast(`Yeni sayaç saati mevcut saatten (${prevHours} sa) büyük olmalıdır.`, "error");
+        showToast(`Yeni sayaç saati mevcut saatten (${prevHours} saat) büyük olmalıdır.`, "error");
         return;
       }
 
       const actorName = state.currentUser?.fullName || "Personel";
       const entryId = "bh_" + Date.now();
-      const text = `${formatDateTR(dateVal)} — ${brushLabel} sayaç güncellendi: ${newHours} sa`;
+      const text = `${formatDateTR(dateVal)} — ${brushLabel} sayaç güncellendi: ${newHours} saat`;
 
       v.brushes[brushKey] = {
         ...currentBrush,
@@ -1026,7 +1169,7 @@
       isUserTyping = false;
       saveVehicles();
       render();
-      showToast(`${brushLabel} sayacı ${newHours} sa olarak güncellendi.`);
+      showToast(`${brushLabel} sayacı ${newHours} saat olarak güncellendi.`);
     }
 
     function updateBrush(brushKey, brushLabel) {
@@ -1036,35 +1179,39 @@
       const dateVal = document.getElementById(`b_date_${brushKey}`).value || todayISO();
       const hoursInput = document.getElementById(`b_hours_${brushKey}`).value.trim();
       const serialVal = document.getElementById(`b_serial_${brushKey}`).value.trim();
+      const reasonVal = document.getElementById(`b_reason_${brushKey}`)?.value || "Normal Aşınma";
+      const noteVal = document.getElementById(`b_note_${brushKey}`)?.value.trim() || "";
 
       if (!dateVal || hoursInput === "" || !serialVal) {
         showToast("Fırça değişimi için tarih, sayaç saati ve yeni seri numarasını eksiksiz girin.", "error");
         return;
       }
 
-      const newHours = Number(hoursInput);
+      const rawHours = Number(hoursInput);
       const currentBrush = v.brushes[brushKey];
       const prevHours = currentBrush.hours !== "" && currentBrush.hours !== undefined && currentBrush.hours !== null
-        ? Number(currentBrush.hours)
+        ? Math.round(Number(currentBrush.hours))
         : null;
 
-      if (isNaN(newHours) || newHours < 0) {
+      if (isNaN(rawHours) || rawHours < 0) {
         showToast("Geçerli bir sayaç saati girin.", "error");
         return;
       }
+      const newHours = rawHours === 0 ? 0 : Math.max(1, Math.round(rawHours));
       if (prevHours !== null && !isNaN(prevHours) && newHours <= prevHours) {
-        showToast(`Değişim sayaç saati önceki saatten (${prevHours} sa) büyük olmalıdır.`, "error");
+        showToast(`Değişim sayaç saati önceki saatten (${prevHours} saat) büyük olmalıdır.`, "error");
         return;
       }
 
-      const usedHours = (prevHours !== null && !isNaN(prevHours)) ? (newHours - prevHours) : null;
+      const usedHours = (prevHours !== null && !isNaN(prevHours)) ? Math.max(1, Math.round(newHours - prevHours)) : null;
       const oldSerial = currentBrush.serial || "-";
       const actorName = state.currentUser?.fullName || "Personel";
       const stockInfo = getStockCategoryForBrush(v.type, brushKey);
 
+      const reasonTag = reasonVal !== "Normal Aşınma" ? ` [${reasonVal}${noteVal ? `: ${noteVal}` : ''}]` : (noteVal ? ` [${noteVal}]` : '');
       const text = usedHours !== null
-        ? `${formatDateTR(dateVal)} — ${brushLabel} değişti (Kullanım: ${usedHours} sa | Sayaç: ${prevHours} → ${newHours} sa | Çıkan: ${oldSerial} → Takılan: ${serialVal})`
-        : `${formatDateTR(dateVal)} — ${brushLabel} takıldı (Sayaç: ${newHours} sa | Seri No: ${serialVal})`;
+        ? `${formatDateTR(dateVal)} — ${brushLabel} değişti (Kullanım: ${usedHours} saat | Sayaç: ${prevHours} → ${newHours} saat | Çıkan: ${oldSerial} → Takılan: ${serialVal})${reasonTag}`
+        : `${formatDateTR(dateVal)} — ${brushLabel} takıldı (Sayaç: ${newHours} saat | Seri No: ${serialVal})${reasonTag}`;
 
       v.brushes[brushKey] = {
         date: dateVal,
@@ -1085,7 +1232,10 @@
         usedHours,
         oldSerial,
         newSerial: serialVal,
+        changeReason: reasonVal,
+        note: noteVal,
         stockKey: stockInfo ? stockInfo.key : null,
+        stockQty: stockInfo ? stockInfo.qty : 0,
         text,
         by: actorName
       });
@@ -1094,15 +1244,16 @@
       v.brushLogs.unshift(`${text} (${actorName})`);
 
       if (stockInfo) {
+        const deductQty = Number(stockInfo.qty) || 1;
         const currentQty = Number(state.brushStock[stockInfo.key]) || 0;
-        state.brushStock[stockInfo.key] = Math.max(0, currentQty - 1);
+        state.brushStock[stockInfo.key] = Math.max(0, currentQty - deductQty);
         if (!Array.isArray(state.brushStock.logs)) state.brushStock.logs = [];
         state.brushStock.logs.unshift({
           id: "sl_" + Date.now(),
           type: "out",
           stockKey: stockInfo.key,
           label: stockInfo.label,
-          qty: 1,
+          qty: deductQty,
           date: dateVal,
           note: `${v.plate} — ${brushLabel} değişimi (Seri: ${serialVal})`,
           by: actorName
@@ -1114,7 +1265,7 @@
       isUserTyping = false;
       saveVehicles();
       render();
-      showToast(`${brushLabel} değişimi kaydedildi${stockInfo ? ` (${stockInfo.label} stoğundan 1 adet düşüldü)` : ''}.`);
+      showToast(`${brushLabel} değişimi kaydedildi${stockInfo ? ` (${stockInfo.label} stoğundan ${stockInfo.qty} adet düşüldü)` : ''}.`);
     }
 
     function deleteBrushHistoryEntry(vehicleId, entryId) {
@@ -1128,10 +1279,11 @@
       const idx = v.brushHistory.findIndex(e => e.id === entryId);
       if (idx === -1) return;
       const target = v.brushHistory[idx];
+      const restoreQty = Number(target.stockQty) || (target.stockKey === "ravo" ? 2 : 1);
 
       state.confirmDialog = {
         title: "Fırça Kaydını Sil ve Geri Al",
-        desc: `Bu kaydı silmek istiyor musunuz? Son kayıt ise fırça sayacı önceki değerine döner${target.type === 'replace' && target.stockKey ? ' ve depo stoğuna +1 adet iade edilir' : ''}.`,
+        desc: `Bu kaydı silmek istiyor musunuz? Son kayıt ise fırça sayacı önceki değerine döner${target.type === 'replace' && target.stockKey ? ` ve depo stoğuna +${restoreQty} adet iade edilir` : ''}.`,
         onConfirm: () => {
           const sameBrushEntries = v.brushHistory.filter(e => e.brushKey === target.brushKey);
           if (sameBrushEntries.length > 0 && sameBrushEntries[0].id === target.id && v.brushes && v.brushes[target.brushKey]) {
@@ -1153,14 +1305,14 @@
 
           if (target.type === "replace" && target.stockKey) {
             const labels = { steelSide: "Çelik Yan Fırça", center: "Orta Fırça", ravo: "Ravo Fırçası" };
-            state.brushStock[target.stockKey] = (Number(state.brushStock[target.stockKey]) || 0) + 1;
+            state.brushStock[target.stockKey] = (Number(state.brushStock[target.stockKey]) || 0) + restoreQty;
             if (!Array.isArray(state.brushStock.logs)) state.brushStock.logs = [];
             state.brushStock.logs.unshift({
               id: "sl_" + Date.now(),
               type: "in",
               stockKey: target.stockKey,
               label: labels[target.stockKey] || target.stockKey,
-              qty: 1,
+              qty: restoreQty,
               date: todayISO(),
               note: `${v.plate} hatalı fırça kaydı iptali (Stok iade)`,
               by: state.currentUser.fullName
@@ -1331,10 +1483,9 @@
       const ownership = document.getElementById("new_ownership").value;
       const type = document.getElementById("new_type").value;
       const brandModel = document.getElementById("new_brandModel").value.trim();
+      const inspectionStatus = document.getElementById("new_inspectionStatus").value;
       const inspectionEndDate = document.getElementById("new_inspectionEndDate").value;
-      const inspectionText = document.getElementById("new_inspection").value.trim() || "Muaf";
       const insuranceEndDate = document.getElementById("new_insuranceEndDate").value;
-      const insDays = document.getElementById("new_insuranceDays").value.trim();
       const capacity = document.getElementById("new_capacity").value.trim();
 
       if (!plate || !brandModel) {
@@ -1349,13 +1500,19 @@
         brushes = { main: { date: "", hours: "", serial: "" } };
       }
 
-      const finalInspection = inspectionEndDate
-        ? `${Math.max(0, daysUntilDate(inspectionEndDate))} gün`
-        : inspectionText;
+      let finalInspectionEndDate = "";
+      let finalInspection = inspectionStatus;
+      if (inspectionStatus === "Tarihli") {
+        finalInspectionEndDate = inspectionEndDate || "";
+        if (inspectionEndDate) {
+          const rem = daysUntilDate(inspectionEndDate);
+          finalInspection = rem < 0 ? `${Math.abs(rem)} gün geçti` : `${rem} gün`;
+        } else {
+          finalInspection = "Tarih Girilmedi";
+        }
+      }
 
-      const finalInsuranceDays = insuranceEndDate
-        ? daysUntilDate(insuranceEndDate)
-        : (insDays === "" ? null : Number(insDays));
+      const finalInsuranceDays = insuranceEndDate ? daysUntilDate(insuranceEndDate) : null;
 
       state.vehicles.push({
         id: "v_" + Date.now(),
@@ -1364,7 +1521,7 @@
         type,
         brandModel,
         inspection: finalInspection,
-        inspectionEndDate: inspectionEndDate || "",
+        inspectionEndDate: finalInspectionEndDate,
         insuranceDays: finalInsuranceDays,
         insuranceEndDate: insuranceEndDate || "",
         capacity,
@@ -1421,7 +1578,7 @@
     }
 
     // =========================================================================
-    // CSV / EXCEL RAPOR İNDİRME FONKSİYONLARI
+    // CSV / EXCEL VE PDF RAPOR İNDİRME FONKSİYONLARI
     // =========================================================================
     function downloadCSV(filename, headers, rows) {
       const csvContent = "\uFEFF" + [headers, ...rows]
@@ -1471,24 +1628,156 @@
     }
 
     function exportBrushReportCSV() {
-      const records = getAllBrushRecords().filter(r =>
-        state.brushFilterMode === "early" ? (r.usedHours !== null && r.usedHours < state.minBrushHours) : true
-      );
-      const headers = ["Tarih", "Plaka", "Araç Tipi", "Fırça", "Çıkan Seri No", "Takılan Seri No", "Önceki Sayaç", "Değişim Sayacı", "Kullanım Süresi (Saat)", "Durum", "İşlemi Yapan"];
-      const rows = records.map(r => [
-        formatDateTR(r.date),
-        r.plate,
-        r.vehicleType,
-        r.brushLabel,
-        r.oldSerial,
-        r.newSerial,
-        r.prevHours ?? "-",
-        r.newHours,
-        r.usedHours ?? "-",
-        r.usedHours !== null && r.usedHours < state.minBrushHours ? `ERKEN AŞINMA (<${state.minBrushHours} sa)` : "Normal",
-        r.by || "-"
-      ]);
-      downloadCSV(`Firca_Omur_Iade_Raporu_${todayISO()}.csv`, headers, rows);
+      const records = getFilteredBrushReportRecords();
+      const headers = ["Tarih", "Plaka", "Araç Tipi", "Fırça", "Çıkan Seri No", "Takılan Seri No", "Önceki Sayaç", "Değişim Sayacı", "Çalışma Saati", "Değişim Nedeni", "Açıklama", "İade Durumu", "İşlemi Yapan"];
+      const rows = records.map(r => {
+        const isWarrantyReturn = isBrushWarrantyReturn(r);
+        return [
+          formatDateTR(r.date),
+          r.plate,
+          r.vehicleType,
+          r.brushLabel,
+          r.oldSerial,
+          r.newSerial,
+          r.prevHours !== null && r.prevHours !== undefined ? formatBrushHours(r.prevHours, false) : "-",
+          r.newHours !== null && r.newHours !== undefined && r.newHours !== "-" ? formatBrushHours(r.newHours, false) : "-",
+          r.usedHours !== null && r.usedHours !== undefined ? formatBrushHours(r.usedHours, true) : "-",
+          r.changeReason || "Normal Aşınma",
+          r.note || "-",
+          isWarrantyReturn ? "İADE / GARANTİ" : "Normal",
+          r.by || "-"
+        ];
+      });
+      downloadCSV(`Umraniye_Mekanik_Supurme_Firca_Degisim_Raporu_${todayISO()}.csv`, headers, rows);
+    }
+
+    async function exportBrushReportPDF() {
+      const btn = document.getElementById("brushPdfBtn");
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = "<span>⏳ PDF Hazırlanıyor...</span>";
+      }
+
+      try {
+        const records = getFilteredBrushReportRecords();
+        const totalChanges = records.length;
+        const validHoursList = records
+          .filter(r => r.usedHours !== null && r.usedHours !== undefined && !isNaN(Number(r.usedHours)))
+          .map(r => Math.max(1, Math.round(Number(r.usedHours))));
+        const avgHours = validHoursList.length > 0
+          ? Math.max(1, Math.round(validHoursList.reduce((a, b) => a + b, 0) / validHoursList.length))
+          : 0;
+        const returnCount = records.filter(r => isBrushWarrantyReturn(r)).length;
+        const returnRate = totalChanges > 0 ? Math.round((returnCount / totalChanges) * 100) : 0;
+
+        const scopeText = `${state.brushDateFrom || state.brushDateTo ? `${state.brushDateFrom ? formatDateTR(state.brushDateFrom) : 'Başlangıç'} - ${state.brushDateTo ? formatDateTR(state.brushDateTo) : 'Bugün'}` : 'Tüm Kayıtlar'} • ${state.brushFilterMode === 'early' ? 'İade / Garanti Kapsamı' : 'Tüm Fırça Değişimleri'}${state.brushTypeFilter !== 'Tümü' ? ` • ${state.brushTypeFilter}` : ''}`;
+
+        const rowsHtml = records.length > 0 ? records.map(r => {
+          const isReturn = isBrushWarrantyReturn(r);
+          const rowBg = isReturn ? "background-color:#fee2e2;" : "background-color:#ffffff;";
+          const reasonText = r.changeReason || "Normal Aşınma";
+          const noteText = r.note || (isReturn && r.usedHours !== null && r.usedHours < state.minBrushHours ? `Minimum ${state.minBrushHours} saat altında aşınma` : "");
+          const hoursDisplay = r.usedHours !== null && r.usedHours !== undefined && !isNaN(Number(r.usedHours))
+            ? formatBrushHours(r.usedHours, true)
+            : "-";
+          return `
+            <tr style="${rowBg} font-size:11px; color:#0f172a; page-break-inside:avoid; break-inside:avoid;">
+              <td style="border:1px solid #475569; padding:6px 5px; text-align:center; font-weight:700; color:${isReturn ? '#b91c1c' : '#64748b'};">${isReturn ? 'İADE' : '-'}</td>
+              <td style="border:1px solid #475569; padding:6px 6px; text-align:center; white-space:nowrap;">${formatDateTR(r.date)}</td>
+              <td style="border:1px solid #475569; padding:6px 6px; text-align:center; font-weight:700; white-space:nowrap;">${escapeHtml(r.plate)}</td>
+              <td style="border:1px solid #475569; padding:6px 6px; text-align:center;">${escapeHtml(r.brushLabel)}</td>
+              <td style="border:1px solid #475569; padding:6px 6px; text-align:center; font-family:monospace;">${escapeHtml(r.oldSerial)}</td>
+              <td style="border:1px solid #475569; padding:6px 6px; text-align:center; font-family:monospace;">${escapeHtml(r.newSerial)}</td>
+              <td style="border:1px solid #475569; padding:6px 6px; text-align:center; font-weight:700; white-space:nowrap;">${hoursDisplay}</td>
+              <td style="border:1px solid #475569; padding:6px 6px; text-align:center; font-weight:${reasonText !== 'Normal Aşınma' ? '700' : '500'};">${escapeHtml(reasonText)}</td>
+              <td style="border:1px solid #475569; padding:6px 7px; text-align:left;">${escapeHtml(noteText)}</td>
+            </tr>
+          `;
+        }).join("") : `
+          <tr>
+            <td colspan="9" style="border:1px solid #475569; padding:18px; text-align:center; color:#475569; font-size:12px;">Seçilen filtrelere uygun fırça değişim kaydı bulunamadı.</td>
+          </tr>
+        `;
+
+        const container = document.createElement("div");
+        container.style.width = "1060px";
+        container.style.padding = "24px 30px";
+        container.style.background = "#ffffff";
+        container.style.color = "#0f172a";
+        container.style.fontFamily = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif";
+
+        container.innerHTML = `
+          <div style="text-align:center; border-bottom:2px solid #0f172a; padding-bottom:12px; margin-bottom:14px;">
+            <div style="font-size:20px; font-weight:900; letter-spacing:0.03em; color:#0f172a;">ÜMRANİYE MEKANİK SÜPÜRME FIRÇA DEĞİŞİM RAPORU</div>
+          </div>
+
+          <div style="display:flex; justify-content:space-between; font-size:12px; color:#1e293b; margin-bottom:14px;">
+            <div><strong>Rapor Tarihi:</strong> ${formatDateTR(todayISO())}</div>
+            <div><strong>Kapsam:</strong> ${escapeHtml(scopeText)}</div>
+          </div>
+
+          <div style="display:grid; grid-template-columns:repeat(4, 1fr); gap:12px; margin-bottom:16px;">
+            <div style="border:1.5px solid #334155; border-radius:6px; padding:10px; text-align:center; background:#f8fafc;">
+              <div style="font-size:11px; font-weight:700; color:#334155;">Toplam Değişim:</div>
+              <div style="font-size:18px; font-weight:900; color:#0f172a; margin-top:2px;">${totalChanges} Adet</div>
+            </div>
+            <div style="border:1.5px solid #334155; border-radius:6px; padding:10px; text-align:center; background:#f8fafc;">
+              <div style="font-size:11px; font-weight:700; color:#334155;">Ortalama Ömür:</div>
+              <div style="font-size:18px; font-weight:900; color:#0f172a; margin-top:2px;">${avgHours} saat</div>
+            </div>
+            <div style="border:1.5px solid #334155; border-radius:6px; padding:10px; text-align:center; background:#fef2f2;">
+              <div style="font-size:11px; font-weight:700; color:#991b1b;">İade / Garanti Kapsamı:</div>
+              <div style="font-size:18px; font-weight:900; color:#b91c1c; margin-top:2px;">${returnCount} Adet</div>
+            </div>
+            <div style="border:1.5px solid #334155; border-radius:6px; padding:10px; text-align:center; background:#f8fafc;">
+              <div style="font-size:11px; font-weight:700; color:#334155;">İade Oranı:</div>
+              <div style="font-size:18px; font-weight:900; color:#0f172a; margin-top:2px;">%${returnRate}</div>
+            </div>
+          </div>
+
+          <table style="width:100%; border-collapse:collapse;">
+            <thead>
+              <tr style="background:#cbd5e1; color:#0f172a; font-size:11.5px; font-weight:800;">
+                <th style="border:1px solid #475569; padding:7px 5px; width:46px;">Durum</th>
+                <th style="border:1px solid #475569; padding:7px 6px; width:82px;">Tarih</th>
+                <th style="border:1px solid #475569; padding:7px 6px; width:96px;">Plaka</th>
+                <th style="border:1px solid #475569; padding:7px 6px; width:105px;">Fırça Tipi</th>
+                <th style="border:1px solid #475569; padding:7px 6px; width:110px;">Çıkan Seri No</th>
+                <th style="border:1px solid #475569; padding:7px 6px; width:110px;">Takılan Seri No</th>
+                <th style="border:1px solid #475569; padding:7px 6px; width:78px;">Çalışma Saati</th>
+                <th style="border:1px solid #475569; padding:7px 6px; width:110px;">Değişim Nedeni</th>
+                <th style="border:1px solid #475569; padding:7px 7px;">Açıklama</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rowsHtml}
+            </tbody>
+          </table>
+        `;
+
+        document.body.appendChild(container);
+
+        const opt = {
+          margin: 6,
+          filename: `Umraniye_Mekanik_Supurme_Firca_Degisim_Raporu_${todayISO()}.pdf`,
+          image: { type: "jpeg", quality: 0.98 },
+          html2canvas: { scale: 2, useCORS: true, backgroundColor: "#ffffff", scrollY: 0 },
+          jsPDF: { unit: "mm", format: "a4", orientation: "landscape" },
+          pagebreak: { mode: ["css", "legacy"], avoid: ["tr"] }
+        };
+
+        await html2pdf().set(opt).from(container).save();
+        document.body.removeChild(container);
+        showToast("PDF Rapor indirildi.");
+      } catch (err) {
+        console.error("PDF oluşturma hatası:", err);
+        showToast("PDF oluşturulurken bir hata oluştu.", "error");
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerHTML = "<span>📄 PDF Rapor İndir</span>";
+        }
+      }
     }
 
     function getDocReportVehicles() {
@@ -1517,6 +1806,8 @@
             if (entry.type === "replace") {
               all.push({
                 ...entry,
+                changeReason: entry.changeReason || "Normal Aşınma",
+                note: entry.note || "",
                 vehicleId: v.id,
                 plate: v.plate,
                 vehicleType: v.type
@@ -1525,7 +1816,55 @@
           });
         }
       });
+      if (Array.isArray(state.brushStock?.logs)) {
+        state.brushStock.logs.forEach(log => {
+          if (log.type === "damage") {
+            all.push({
+              id: log.id,
+              type: "stock_damage",
+              brushLabel: log.label,
+              date: log.date,
+              prevHours: null,
+              newHours: "-",
+              usedHours: 0,
+              oldSerial: "Depo Stok",
+              newSerial: "-",
+              changeReason: "Üretim Hatası",
+              note: log.note || "Depoda arızalı / kırık tespit edildi",
+              by: log.by || "-",
+              vehicleId: null,
+              plate: "DEPO STOK",
+              vehicleType: "Depo Fire"
+            });
+          }
+        });
+      }
       return all.sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+    }
+
+    function isBrushWarrantyReturn(r) {
+      if (r.changeReason === "Kullanıcı Hatası") return false;
+      if (r.changeReason === "Üretim Hatası") return true;
+      return r.usedHours !== null && !isNaN(r.usedHours) && Number(r.usedHours) < state.minBrushHours;
+    }
+
+    function getFilteredBrushReportRecords() {
+      const q = (state.brushSearch || "").trim().toLowerCase();
+      return getAllBrushRecords().filter(r => {
+        if (state.brushFilterMode === "early" && !isBrushWarrantyReturn(r)) return false;
+        if (state.brushTypeFilter !== "Tümü" && !String(r.brushLabel || "").toLowerCase().includes(state.brushTypeFilter.toLowerCase())) return false;
+        if (state.brushReasonFilter !== "Tümü" && (r.changeReason || "Normal Aşınma") !== state.brushReasonFilter) return false;
+        if (q) {
+          const plateMatch = String(r.plate || "").toLowerCase().includes(q);
+          const oldSerialMatch = String(r.oldSerial || "").toLowerCase().includes(q);
+          const newSerialMatch = String(r.newSerial || "").toLowerCase().includes(q);
+          const noteMatch = String(r.note || "").toLowerCase().includes(q);
+          if (!plateMatch && !oldSerialMatch && !newSerialMatch && !noteMatch) return false;
+        }
+        if (state.brushDateFrom && (r.date || "") < state.brushDateFrom) return false;
+        if (state.brushDateTo && (r.date || "") > state.brushDateTo) return false;
+        return true;
+      });
     }
 
     // =========================================================================
@@ -1555,11 +1894,10 @@
                 <p class="text-blue-100 text-xs mt-1">Ümraniye Mekanik Operasyon Yönetim Sistemi</p>
               </div>
               ${state.pendingQrPlate ? `
-                <div class="mx-6 mt-5 bg-blue-950/70 border border-blue-700/60 rounded-xl p-3 text-center">
-                  <div class="text-[11px] font-bold text-blue-300">📷 QR Kod Okutuldu</div>
-                  <div class="text-xs text-slate-200 mt-0.5"><strong>${escapeHtml(state.pendingQrPlate)}</strong> plakalı araca erişmek için giriş yapın.</div>
+                <div class="mx-6 mt-5 px-3.5 py-2.5 rounded-xl bg-blue-950/60 border border-blue-700/50 text-xs text-blue-200 text-center">
+                  📷 <strong>${escapeHtml(state.pendingQrPlate)}</strong> plakalı araca erişmek için yetkili girişi yapın.
                 </div>
-              ` : ''}
+              ` : ""}
               <form onsubmit="handleLogin(event)" class="p-6 space-y-4">
                 <div>
                   <label class="block text-xs font-semibold text-slate-400 uppercase tracking-wider mb-1.5">Kullanıcı Adı</label>
@@ -1592,10 +1930,14 @@
       }).length;
 
       const earlyBrushCount = getAllBrushRecords().filter(
-        r => r.usedHours !== null && r.usedHours < state.minBrushHours
+        r => isBrushWarrantyReturn(r)
       ).length;
 
-      const totalBrushStockCount = (Number(state.brushStock.steelSide) || 0) + (Number(state.brushStock.center) || 0) + (Number(state.brushStock.ravo) || 0);
+      const steelSideCount = Number(state.brushStock.steelSide) || 0;
+      const centerCount = Number(state.brushStock.center) || 0;
+      const ravoCount = Number(state.brushStock.ravo) || 0;
+      const totalBrushStockCount = steelSideCount + centerCount + ravoCount;
+      const isStockCritical = steelSideCount < 10 || centerCount < 10 || ravoCount < 10;
 
       let mainContentHTML = "";
       if (state.view === "detail" && state.selectedVehicleId) {
@@ -1641,14 +1983,14 @@
               </div>
             </div>
             <div class="flex items-center gap-2 flex-wrap">
-              <button onclick="openQrScannerModal()" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer transition shadow">📷 QR Okut</button>
-              <button onclick="setView('stockReport')" class="px-3 py-1.5 bg-indigo-950/80 hover:bg-indigo-900/80 text-indigo-200 border border-indigo-700/60 text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer transition">📦 Depo Stok (${totalBrushStockCount})</button>
+              <button onclick="openQrScannerModal()" class="px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer transition">📷 QR Okut</button>
+              <button onclick="setView('stockReport')" class="px-3 py-1.5 ${isStockCritical ? 'bg-rose-600 hover:bg-rose-500 text-white border border-rose-400 animate-pulse' : 'bg-indigo-950/80 hover:bg-indigo-900/80 text-indigo-200 border border-indigo-700/60'} text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer transition">${isStockCritical ? '⚠️' : '📦'} Depo Stok (${totalBrushStockCount})</button>
               ${isAdmin ? `
                 <button onclick="state.activeModal='addVehicle'; render();" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer transition"><span>+</span> Yeni Araç</button>
                 <button onclick="state.activeModal='users'; render();" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer transition">👥 Kullanıcılar</button>
               ` : ''}
               ${isMainAdmin ? `
-                <button onclick="setView('qrPrint')" class="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer transition">🖨️ QR Etiketler</button>
+                <button onclick="openQrPrintPage()" class="px-3 py-1.5 bg-purple-950/80 hover:bg-purple-900/80 text-purple-200 border border-purple-700/60 text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer transition">🖨️ QR Etiketler</button>
                 <button onclick="resetAllFleetData()" class="px-3 py-1.5 bg-amber-950/80 hover:bg-amber-900/80 text-amber-200 border border-amber-700/60 text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer transition">🧹 Tüm Filoyu Sıfırla</button>
               ` : ''}
               <button onclick="handleLogout()" class="px-3 py-1.5 bg-red-950/70 hover:bg-red-900/70 text-red-200 border border-red-800/60 text-xs font-semibold rounded-lg cursor-pointer transition">Çıkış</button>
@@ -1664,10 +2006,6 @@
         ${state.activeModal === "qrScanner" ? renderQrScannerModal() : ""}
         ${state.confirmDialog ? renderConfirmModal() : ""}
       `;
-
-      if (state.view === "qrPrint" && isMainAdmin) {
-        setTimeout(renderAllQrCodesOnPrintPage, 30);
-      }
 
       window.scrollTo(0, savedScrollY);
     }
@@ -1693,16 +2031,16 @@
       }
 
       const tabs = [
-        { id: "list", label: "Araçlar", icon: "🚛", action: "setView('list')" },
-        { id: "qrScanner", label: "QR Okut", icon: "📷", action: "openQrScannerModal()" },
-        { id: "stockReport", label: "Depo Stok", icon: "📦", action: "setView('stockReport')" },
-        { id: "faultReport", label: "Arızalı", icon: "⚠️", action: "setView('faultReport')" }
+        { id: "list", label: "Araçlar", icon: "🚛" },
+        { id: "faultReport", label: "Arızalı", icon: "⚠️" },
+        { id: "stockReport", label: "Depo Stok", icon: "📦" },
+        { id: "brushReport", label: "Fırça / İade", icon: "🧹" }
       ];
 
       return `
         <nav class="no-print md:hidden mobile-sticky-bar bg-slate-900/95 backdrop-blur border-t border-slate-800 px-2 py-1.5 grid grid-cols-4 gap-1 shadow-2xl">
           ${tabs.map(t => `
-            <button onclick="${t.action}" class="flex flex-col items-center justify-center py-1.5 rounded-xl text-[11px] font-semibold transition cursor-pointer ${state.view === t.id ? 'bg-blue-600/20 text-blue-300 border border-blue-500/30' : 'text-slate-400'}">
+            <button onclick="setView('${t.id}')" class="flex flex-col items-center justify-center py-1.5 rounded-xl text-[11px] font-semibold transition cursor-pointer ${state.view === t.id ? 'bg-blue-600/20 text-blue-300 border border-blue-500/30' : 'text-slate-400'}">
               <span class="text-sm mb-0.5">${t.icon}</span>
               <span>${t.label}</span>
             </button>
@@ -1715,6 +2053,10 @@
     // ANA LİSTE EKRANI
     // =========================================================================
     function renderMainListSection(isAdmin, totalCount, activeCount, faultyCount, warningCount, earlyBrushCount, totalBrushStockCount) {
+      const steelSideCount = Number(state.brushStock.steelSide) || 0;
+      const centerCount = Number(state.brushStock.center) || 0;
+      const ravoCount = Number(state.brushStock.ravo) || 0;
+      const isStockCritical = steelSideCount < 10 || centerCount < 10 || ravoCount < 10;
       const categories = ["Tümü", "Büyük Süpürge", "Küçük Süpürge", "Yıkama Aracı", "Kurtarıcı Aracı"];
       const filteredRaw = state.vehicles.filter(v => {
         const q = state.search.toLowerCase();
@@ -1768,13 +2110,13 @@
               <div class="text-[11px] text-slate-400 mt-1">&lt;${state.minBrushHours} sa garanti altı</div>
             </button>
 
-            <button onclick="setView('stockReport')" class="text-left bg-slate-900 hover:bg-slate-850 border border-indigo-500/35 hover:border-indigo-400 rounded-2xl p-4 cursor-pointer transition group">
+            <button onclick="setView('stockReport')" class="text-left bg-slate-900 hover:bg-slate-850 border ${isStockCritical ? 'border-rose-500/80 ring-1 ring-rose-500/40 bg-rose-950/20' : 'border-indigo-500/35 hover:border-indigo-400'} rounded-2xl p-4 cursor-pointer transition group">
               <div class="flex items-center justify-between">
-                <span class="text-xs text-indigo-300 font-medium">Depo Fırça Stok</span>
-                <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 group-hover:bg-indigo-500 group-hover:text-white transition">Stok →</span>
+                <span class="text-xs ${isStockCritical ? 'text-rose-300 font-bold' : 'text-indigo-300 font-medium'}">${isStockCritical ? '⚠️ Depo Stok İkaz' : 'Depo Fırça Stok'}</span>
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${isStockCritical ? 'bg-rose-600 text-white' : 'bg-indigo-500/20 text-indigo-300 group-hover:bg-indigo-500 group-hover:text-white'} transition">${isStockCritical ? 'Kritik <10' : 'Stok →'}</span>
               </div>
-              <div class="text-3xl font-extrabold text-indigo-400 mt-1">${totalBrushStockCount}</div>
-              <div class="text-[11px] text-slate-400 mt-1">Yan: ${state.brushStock.steelSide} • Orta: ${state.brushStock.center} • Ravo: ${state.brushStock.ravo}</div>
+              <div class="text-3xl font-extrabold ${isStockCritical ? 'text-rose-400' : 'text-indigo-400'} mt-1">${totalBrushStockCount}</div>
+              <div class="text-[11px] ${isStockCritical ? 'text-rose-200 font-semibold' : 'text-slate-400'} mt-1">Yan: ${steelSideCount} • Orta: ${centerCount} • Ravo: ${ravoCount}</div>
             </button>
           </div>
 
@@ -1817,7 +2159,7 @@
                       ${isFaulty && v.faultReason ? `<div class="mt-2 text-[11px] text-rose-300 bg-rose-950/40 border border-rose-800/40 rounded-lg px-2.5 py-1.5 line-clamp-2">Arıza: ${escapeHtml(v.faultReason)}</div>` : ''}
                     </div>
                     <div class="pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px]">
-                      <span class="${lowDoc ? 'text-amber-400 font-bold' : 'text-slate-400'}">${!ins.isSpecial ? `Sigorta: ${ins.label}` : (v.capacity ? `Kapasite: ${escapeHtml(v.capacity)}` : 'Kiralık Araç')}</span>
+                      <span class="${lowDoc ? 'text-amber-400 font-bold' : (ins.isMissing ? 'text-slate-400' : 'text-slate-400')}">${v.ownership === 'Kiralık' ? (v.capacity ? `Kapasite: ${escapeHtml(v.capacity)}` : 'Kiralık Araç') : `Sigorta: ${ins.label}`}</span>
                       <span class="text-blue-400 font-semibold">Detay ›</span>
                     </div>
                   </button>
@@ -1873,15 +2215,26 @@
                 <div><label class="text-xs text-slate-400">Marka / Model</label><input id="adm_brandModel" value="${escapeHtml(v.brandModel)}" class="w-full mt-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white" /></div>
 
                 <div class="bg-slate-950 p-3 rounded-xl border border-slate-800 space-y-2">
-                  <label class="text-xs font-bold text-amber-300 block">Muayene Bitiş Tarihi (Takvim)</label>
-                  <input id="adm_inspectionEndDate" type="date" value="${escapeHtml(v.inspectionEndDate || '')}" class="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs" />
-                  <input id="adm_inspection" type="text" value="${escapeHtml(v.inspection || '')}" placeholder="Tarih yoksa: Muaf veya Kiralık" class="w-full px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-slate-300 text-xs" />
+                  <div class="flex items-center justify-between gap-2">
+                    <label class="text-xs font-bold text-amber-300">Muayene Durumu & Bitiş Tarihi</label>
+                    ${v.inspection !== 'Muaf' && v.inspection !== 'Kiralık' && v.ownership !== 'Kiralık' ? `<button type="button" onclick="renewVehicleDocOneYear('${v.id}', 'inspection')" class="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-[10px] font-bold cursor-pointer">+1 Yıl Yenile</button>` : ''}
+                  </div>
+                  <select id="adm_inspectionStatus" onchange="document.getElementById('adm_inspectionEndDate').disabled = (this.value !== 'Tarihli');" class="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs">
+                    <option value="Tarihli" ${v.inspection !== 'Muaf' && v.inspection !== 'Kiralık' ? 'selected' : ''}>Tarihli Muayene (Otomatik 1 Yıl Geri Sayım)</option>
+                    <option value="Muaf" ${v.inspection === 'Muaf' ? 'selected' : ''}>Muayeneden Muaf</option>
+                    <option value="Kiralık" ${v.inspection === 'Kiralık' ? 'selected' : ''}>Kiralık Araç</option>
+                  </select>
+                  <input id="adm_inspectionEndDate" type="date" value="${escapeHtml(v.inspectionEndDate || '')}" ${v.inspection === 'Muaf' || v.inspection === 'Kiralık' ? 'disabled' : ''} class="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs disabled:opacity-40" />
+                  <p class="text-[10px] text-slate-400">Bitiş tarihi seçildiğinde sistem 1 yıl üzerinden kalan günü otomatik hesaplar.</p>
                 </div>
 
                 <div class="bg-slate-950 p-3 rounded-xl border border-slate-800 space-y-2">
-                  <label class="text-xs font-bold text-blue-300 block">Sigorta Bitiş Tarihi (Takvim)</label>
+                  <div class="flex items-center justify-between gap-2">
+                    <label class="text-xs font-bold text-blue-300">Sigorta Bitiş Tarihi</label>
+                    <button type="button" onclick="renewVehicleDocOneYear('${v.id}', 'insurance')" class="px-2 py-0.5 rounded bg-blue-500/20 hover:bg-blue-500/30 text-blue-300 text-[10px] font-bold cursor-pointer">+1 Yıl Yenile</button>
+                  </div>
                   <input id="adm_insuranceEndDate" type="date" value="${escapeHtml(v.insuranceEndDate || '')}" class="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white text-xs" />
-                  <input id="adm_insuranceDays" type="number" value="${v.insuranceDays !== null ? v.insuranceDays : ''}" placeholder="Tarih yoksa kalan gün (Kiralıkta boş)" class="w-full px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-slate-300 text-xs" />
+                  <p class="text-[10px] text-slate-400">Sigorta bitiş tarihi girildiğinde sistem 1 yıl boyunca otomatik geri sayar.</p>
                 </div>
 
                 <div class="sm:col-span-2"><label class="text-xs text-slate-400">Su / Yük Kapasitesi</label><input id="adm_capacity" value="${escapeHtml(v.capacity || '')}" class="w-full mt-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white" /></div>
@@ -1896,11 +2249,13 @@
                   <span class="text-slate-400 block">Muayene Durumu</span>
                   <strong class="${insp.days !== null && insp.days <= 45 ? 'text-amber-400' : 'text-white'} text-sm">${escapeHtml(insp.label)}</strong>
                   ${insp.endDate ? `<span class="block text-[10px] text-slate-400 mt-0.5">Bitiş: ${formatDateTR(insp.endDate)}</span>` : ''}
+                  ${isAdmin && !insp.isSpecial ? `<button type="button" onclick="renewVehicleDocOneYear('${v.id}', 'inspection')" class="mt-1.5 px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-[10px] font-bold cursor-pointer">+1 Yıl Yenile</button>` : ''}
                 </div>
                 <div class="bg-slate-950 p-3 rounded-xl border border-slate-800">
                   <span class="text-slate-400 block">Sigorta Kalan Süre</span>
                   <strong class="${ins.days !== null && ins.days <= 45 ? 'text-amber-400' : 'text-white'} text-sm">${escapeHtml(ins.label)}</strong>
                   ${ins.endDate ? `<span class="block text-[10px] text-slate-400 mt-0.5">Bitiş: ${formatDateTR(ins.endDate)}</span>` : ''}
+                  ${isAdmin && v.ownership !== 'Kiralık' ? `<button type="button" onclick="renewVehicleDocOneYear('${v.id}', 'insurance')" class="mt-1.5 px-2 py-0.5 rounded bg-blue-500/20 hover:bg-blue-500/30 text-blue-300 text-[10px] font-bold cursor-pointer">+1 Yıl Yenile</button>` : ''}
                 </div>
                 ${v.capacity ? `<div class="bg-slate-950 p-3 rounded-xl border border-slate-800"><span class="text-slate-400 block">Kapasite</span><strong class="text-blue-400 text-sm">${escapeHtml(v.capacity)}</strong></div>` : ''}
               </div>
@@ -1944,7 +2299,7 @@
               <div class="flex items-center justify-between flex-wrap gap-2">
                 <div>
                   <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400">🧹 Fırça Değişimi & Sayaç Saati Girişi</h3>
-                  <p class="text-[11px] text-slate-400 mt-0.5">Değişim kaydedildiğinde ilgili fırça depo stoğundan otomatik 1 adet eksilir.</p>
+                  <p class="text-[11px] text-slate-400 mt-0.5">Değişim kaydedildiğinde ilgili fırça depo stoğundan otomatik eksilir (Büyük Süpürge: 1 adet, Küçük Süpürge: 2 adet).</p>
                 </div>
                 <span class="px-2.5 py-1 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[11px] font-semibold text-emerald-300">✓ Operatör & Yönetici Açık</span>
               </div>
@@ -1952,7 +2307,7 @@
                 ${v.brushes.left ? renderBrushCard("left", "Sol Fırça", v.brushes.left) : ""}
                 ${v.brushes.right ? renderBrushCard("right", "Sağ Fırça", v.brushes.right) : ""}
                 ${v.brushes.center ? renderBrushCard("center", "Orta Fırça", v.brushes.center) : ""}
-                ${v.brushes.main ? renderBrushCard("main", "Süpürge Fırçası", v.brushes.main) : ""}
+                ${v.brushes.main ? renderBrushCard("main", "Süpürge Fırçası (2'li Takım)", v.brushes.main) : ""}
               </div>
             </div>
           ` : ""}
@@ -2006,14 +2361,14 @@
     }
 
     function renderBrushCard(key, label, data) {
-      const currentHours = data.hours !== "" && data.hours !== undefined && data.hours !== null ? Number(data.hours) : null;
+      const currentHours = data.hours !== "" && data.hours !== undefined && data.hours !== null ? Math.round(Number(data.hours)) : null;
       const minNext = currentHours !== null && !isNaN(currentHours) ? currentHours + 1 : 1;
 
       return `
         <div class="bg-slate-950 border border-slate-800 rounded-xl p-3.5 space-y-2.5">
           <div class="flex items-center justify-between">
             <span class="text-xs font-bold text-white">${label}</span>
-            <span class="text-[11px] text-blue-400 font-mono">${currentHours !== null ? currentHours + ' sa' : 'Kayıt yok'}</span>
+            <span class="text-[11px] text-blue-400 font-mono">${currentHours !== null ? currentHours + ' saat' : 'Kayıt yok'}</span>
           </div>
           <div class="text-[11px] text-slate-400 space-y-0.5">
             <div>Son Tarih: <strong class="text-slate-200">${data.date ? formatDateTR(data.date) : '-'}</strong></div>
@@ -2021,12 +2376,15 @@
           </div>
           <div class="pt-2 border-t border-slate-800 space-y-2">
             <input id="b_date_${key}" type="date" value="${todayISO()}" class="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white" />
-            <input id="b_hours_${key}" type="number" min="${minNext}" placeholder="Yeni Sayaç (Min: ${minNext})" class="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white" />
-            <input id="b_serial_${key}" type="text" placeholder="Takılan Fırça Seri No (Değişimde)" class="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white" />
-            <div class="grid grid-cols-2 gap-1.5">
-              <button type="button" onclick="updateBrushHoursOnly('${key}', '${label}')" class="py-1.5 px-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold rounded-lg text-[11px] cursor-pointer transition">⏱️ Sayaç Gir</button>
-              <button type="button" onclick="updateBrush('${key}', '${label}')" class="py-1.5 px-2 bg-blue-600 hover:bg-blue-500 text-white font-semibold rounded-lg text-[11px] cursor-pointer transition">✓ Değiştir</button>
-            </div>
+            <input id="b_hours_${key}" type="number" step="1" min="${minNext}" placeholder="Değişim Sayacı (Min: ${minNext})" class="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white" />
+            <input id="b_serial_${key}" type="text" placeholder="Takılan Fırça Seri No" class="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white" />
+            <select id="b_reason_${key}" class="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-slate-200">
+              <option value="Normal Aşınma">Değişim Nedeni: Normal Aşınma</option>
+              <option value="Üretim Hatası">Değişim Nedeni: Üretim Hatası (İade)</option>
+              <option value="Kullanıcı Hatası">Değişim Nedeni: Kullanıcı Hatası</option>
+            </select>
+            <input id="b_note_${key}" type="text" placeholder="Açıklama notu (Opsiyonel)" class="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white" />
+            <button type="button" onclick="updateBrush('${key}', '${label}')" class="w-full py-2 px-3 bg-blue-600 hover:bg-blue-500 text-white font-semibold rounded-lg text-xs cursor-pointer transition">✓ Fırça Değişimini Kaydet</button>
           </div>
         </div>
       `;
@@ -2170,7 +2528,10 @@
                         <div>
                           <span class="text-[11px] text-slate-400 block">Sigorta Bitiş</span>
                           ${isAdmin
-                            ? `<input id="doc_ins_${v.id}" type="date" value="${escapeHtml(ins.endDate)}" class="mt-1 px-2.5 py-1 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white" />`
+                            ? `<div class="flex items-center gap-1.5 mt-1 flex-wrap">
+                                <input id="doc_ins_${v.id}" type="date" value="${escapeHtml(ins.endDate)}" class="px-2.5 py-1 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white" />
+                                ${v.ownership !== 'Kiralık' ? `<button type="button" onclick="renewVehicleDocOneYear('${v.id}', 'insurance')" class="px-2 py-1 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 text-blue-300 text-[10px] font-bold cursor-pointer">+1 Yıl</button>` : ''}
+                               </div>`
                             : `<span class="text-xs text-slate-300 font-semibold">${ins.endDate ? formatDateTR(ins.endDate) : '-'}</span>`}
                         </div>
                         <span class="px-2.5 py-1 rounded-full text-xs font-bold ${ins.days !== null && ins.days <= 30 ? 'bg-rose-500/20 text-rose-300' : ins.days !== null && ins.days <= 45 ? 'bg-amber-500/20 text-amber-300' : 'bg-slate-800 text-slate-300'}">${escapeHtml(ins.label)}</span>
@@ -2180,7 +2541,12 @@
                         <div>
                           <span class="text-[11px] text-slate-400 block">Muayene Bitiş</span>
                           ${isAdmin
-                            ? `<input id="doc_insp_${v.id}" type="date" value="${escapeHtml(insp.endDate)}" class="mt-1 px-2.5 py-1 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white" />`
+                            ? `${insp.isSpecial
+                                ? `<span class="text-xs text-slate-400 font-semibold mt-1 inline-block">${escapeHtml(insp.label)}</span>`
+                                : `<div class="flex items-center gap-1.5 mt-1 flex-wrap">
+                                    <input id="doc_insp_${v.id}" type="date" value="${escapeHtml(insp.endDate)}" class="px-2.5 py-1 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white" />
+                                    <button type="button" onclick="renewVehicleDocOneYear('${v.id}', 'inspection')" class="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-[10px] font-bold cursor-pointer">+1 Yıl</button>
+                                   </div>`}`
                             : `<span class="text-xs text-slate-300 font-semibold">${insp.endDate ? formatDateTR(insp.endDate) : '-'}</span>`}
                         </div>
                         <span class="px-2.5 py-1 rounded-full text-xs font-bold ${insp.days !== null && insp.days <= 30 ? 'bg-rose-500/20 text-rose-300' : insp.days !== null && insp.days <= 45 ? 'bg-amber-500/20 text-amber-300' : 'bg-slate-800 text-slate-300'}">${escapeHtml(insp.label)}</span>
@@ -2203,22 +2569,33 @@
 
     function renderBrushReportPage(isAdmin) {
       const allRecords = getAllBrushRecords();
-      const filtered = allRecords.filter(r =>
-        state.brushFilterMode === "early" ? (r.usedHours !== null && r.usedHours < state.minBrushHours) : true
-      );
+      const filtered = getFilteredBrushReportRecords();
+
+      const totalFiltered = filtered.length;
+      const validHoursList = filtered
+        .filter(r => r.usedHours !== null && r.usedHours !== undefined && !isNaN(Number(r.usedHours)))
+        .map(r => Math.max(1, Math.round(Number(r.usedHours))));
+      const avgLife = validHoursList.length > 0
+        ? Math.max(1, Math.round(validHoursList.reduce((a, b) => a + b, 0) / validHoursList.length))
+        : 0;
+      const returnTotal = filtered.filter(r => isBrushWarrantyReturn(r)).length;
+      const returnRatio = totalFiltered > 0 ? Math.round((returnTotal / totalFiltered) * 100) : 0;
 
       return `
         <main class="max-w-5xl mx-auto px-4 py-5 space-y-5 mobile-bottom-pad">
           <div class="flex items-center justify-between gap-3 flex-wrap">
             <button onclick="setView('list')" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs sm:text-sm font-bold cursor-pointer">← Araç Listesi</button>
-            <button onclick="exportBrushReportCSV()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-bold cursor-pointer">📥 Tedarikçi İade Raporu (CSV) İndir</button>
+            <div class="flex items-center gap-2 flex-wrap">
+              <button id="brushPdfBtn" onclick="exportBrushReportPDF()" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs sm:text-sm font-bold cursor-pointer shadow">📄 PDF Rapor İndir</button>
+              <button onclick="exportBrushReportCSV()" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs sm:text-sm font-bold cursor-pointer">📥 Excel (CSV) İndir</button>
+            </div>
           </div>
 
           <div class="bg-slate-900 border border-purple-500/35 rounded-2xl p-5 space-y-4">
             <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div>
-                <h1 class="text-lg sm:text-xl font-extrabold text-white">🧹 Fırça Ömür Hesabı & Tedarikçi İade Raporu</h1>
-                <p class="text-xs text-slate-400 mt-1">Belirlenen minimum saatin altında aşınan fırçalar erken aşınma etiketiyle iade listesine düşer.</p>
+                <h1 class="text-lg sm:text-xl font-extrabold text-white">🧹 Ümraniye Mekanik Süpürme Fırça Değişim Raporu</h1>
+                <p class="text-xs text-slate-400 mt-1">Minimum saatin altında aşınan veya üretim hatası işaretlenen fırçalar tedarikçi iade listesine aktarılır.</p>
               </div>
               <div class="bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2.5 flex items-center gap-2 self-start">
                 <label class="text-xs font-semibold text-slate-300">Min. Fırça Süresi:</label>
@@ -2228,9 +2605,38 @@
               </div>
             </div>
 
-            <div class="flex items-center gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800 inline-flex">
-              <button onclick="state.brushFilterMode='early'; render();" class="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${state.brushFilterMode === 'early' ? 'bg-rose-600 text-white font-bold' : 'text-slate-400'}">⚠️ Garanti Altı Erken Aşınanlar</button>
-              <button onclick="state.brushFilterMode='all'; render();" class="px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${state.brushFilterMode === 'all' ? 'bg-blue-600 text-white' : 'text-slate-400'}">Tüm Değişimler (${allRecords.length})</button>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div class="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                <span class="text-[11px] text-slate-400 block">Toplam Değişim</span>
+                <strong class="text-lg font-extrabold text-white">${totalFiltered} Adet</strong>
+              </div>
+              <div class="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                <span class="text-[11px] text-slate-400 block">Ortalama Ömür</span>
+                <strong class="text-lg font-extrabold text-blue-300">${avgLife} saat</strong>
+              </div>
+              <div class="bg-slate-950 border border-rose-500/35 rounded-xl p-3">
+                <span class="text-[11px] text-rose-300 block">İade / Garanti Kapsamı</span>
+                <strong class="text-lg font-extrabold text-rose-400">${returnTotal} Adet</strong>
+              </div>
+              <div class="bg-slate-950 border border-slate-800 rounded-xl p-3">
+                <span class="text-[11px] text-slate-400 block">İade Oranı</span>
+                <strong class="text-lg font-extrabold text-amber-300">%${returnRatio}</strong>
+              </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 pt-1">
+              <div class="lg:col-span-2 flex items-center gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800">
+                <button onclick="state.brushFilterMode='early'; render();" class="flex-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${state.brushFilterMode === 'early' ? 'bg-rose-600 text-white font-bold' : 'text-slate-400'}">⚠️ İade / Garanti</button>
+                <button onclick="state.brushFilterMode='all'; render();" class="flex-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${state.brushFilterMode === 'all' ? 'bg-blue-600 text-white' : 'text-slate-400'}">Tüm Değişimler (${allRecords.length})</button>
+              </div>
+              <input type="text" value="${escapeHtml(state.brushSearch)}" oninput="state.brushSearch=this.value; render();" placeholder="Plaka veya Seri No ara..." class="px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-blue-500" />
+              <select onchange="state.brushReasonFilter=this.value; render();" class="px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white">
+                <option value="Tümü" ${state.brushReasonFilter === 'Tümü' ? 'selected' : ''}>Neden: Tümü</option>
+                <option value="Normal Aşınma" ${state.brushReasonFilter === 'Normal Aşınma' ? 'selected' : ''}>Normal Aşınma</option>
+                <option value="Üretim Hatası" ${state.brushReasonFilter === 'Üretim Hatası' ? 'selected' : ''}>Üretim Hatası</option>
+                <option value="Kullanıcı Hatası" ${state.brushReasonFilter === 'Kullanıcı Hatası' ? 'selected' : ''}>Kullanıcı Hatası</option>
+              </select>
+              <input type="date" value="${escapeHtml(state.brushDateFrom)}" onchange="state.brushDateFrom=this.value; render();" title="Başlangıç Tarihi" class="px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white" />
+              <input type="date" value="${escapeHtml(state.brushDateTo)}" onchange="state.brushDateTo=this.value; render();" title="Bitiş Tarihi" class="px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white" />
             </div>
           </div>
 
@@ -2241,9 +2647,10 @@
           ` : `
             <div class="space-y-3">
               ${filtered.map(r => {
-                const isEarly = r.usedHours !== null && r.usedHours < state.minBrushHours;
+                const isReturn = isBrushWarrantyReturn(r);
+                const reasonLabel = r.changeReason || "Normal Aşınma";
                 return `
-                  <div class="bg-slate-900 border ${isEarly ? 'border-rose-600/45' : 'border-slate-800'} rounded-2xl p-4 space-y-2.5">
+                  <div class="bg-slate-900 border ${isReturn ? 'border-rose-600/45' : 'border-slate-800'} rounded-2xl p-4 space-y-2.5">
                     <div class="flex items-center justify-between gap-3 flex-wrap">
                       <div class="flex items-center gap-3 flex-wrap">
                         <div class="plate-badge"><span class="plate-tr">TR</span><span class="plate-num">${escapeHtml(r.plate)}</span></div>
@@ -2252,15 +2659,19 @@
                           <div class="text-xs text-slate-400">Tarih: ${formatDateTR(r.date)} ${r.by ? `• İşlemi Yapan: <strong class="text-blue-300">${escapeHtml(r.by)}</strong>` : ''}</div>
                         </div>
                       </div>
-                      <span class="px-3 py-1 rounded-full text-xs font-extrabold ${isEarly ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40' : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'}">
-                        ${r.usedHours !== null ? (isEarly ? `⚠️ ERKEN AŞINMA (${r.usedHours} sa)` : `✅ NORMAL ÖMÜR (${r.usedHours} sa)`) : 'İlk Kayıt'}
-                      </span>
+                      <div class="flex items-center gap-2 flex-wrap">
+                        <span class="px-2.5 py-1 rounded-full text-xs font-bold ${reasonLabel === 'Üretim Hatası' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : reasonLabel === 'Kullanıcı Hatası' ? 'bg-slate-700 text-slate-200' : 'bg-slate-800 text-slate-300'}">${escapeHtml(reasonLabel)}</span>
+                        <span class="px-3 py-1 rounded-full text-xs font-extrabold ${isReturn ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40' : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'}">
+                          ${isReturn ? `⚠️ İADE (${r.usedHours !== null ? formatBrushHours(r.usedHours, true) : 'Hatalı'})` : `✅ NORMAL (${r.usedHours !== null ? formatBrushHours(r.usedHours, true) : 'İlk Kayıt'})`}
+                        </span>
+                      </div>
                     </div>
                     <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs">
                       <div><span class="text-slate-400 block text-[11px]">Çıkan (İade) Seri No</span><strong class="font-mono text-rose-300">${escapeHtml(r.oldSerial)}</strong></div>
                       <div><span class="text-slate-400 block text-[11px]">Takılan Yeni Seri No</span><strong class="font-mono text-emerald-300">${escapeHtml(r.newSerial)}</strong></div>
-                      <div><span class="text-slate-400 block text-[11px]">Sayaç Farkı</span><strong class="text-white">${r.prevHours !== null ? `${r.prevHours} sa → ${r.newHours} sa (${r.usedHours} saat)` : `${r.newHours} sa`}</strong></div>
+                      <div><span class="text-slate-400 block text-[11px]">Sayaç Farkı</span><strong class="text-white">${r.prevHours !== null ? `${formatBrushHours(r.prevHours, false)} saat → ${formatBrushHours(r.newHours, false)} saat (${formatBrushHours(r.usedHours, true)})` : formatBrushHours(r.newHours, true)}</strong></div>
                     </div>
+                    ${r.note ? `<div class="text-xs text-slate-300 bg-slate-950/70 border border-slate-800/80 rounded-xl px-3 py-2">📝 <strong>Açıklama:</strong> ${escapeHtml(r.note)}</div>` : ''}
                   </div>
                 `;
               }).join("")}
@@ -2288,7 +2699,7 @@
         {
           key: "ravo",
           title: "Ravo Fırçası",
-          desc: "Küçük Süpürge (Ravo fırça değişiminde otomatik 1 adet eksilir)",
+          desc: "Küçük Süpürge (Ravo takım fırça değişiminde otomatik 2 adet eksilir)",
           count: Number(stk.ravo) || 0
         }
       ];
@@ -2302,19 +2713,19 @@
           <div class="bg-slate-900 border border-indigo-500/35 rounded-2xl p-5 space-y-4">
             <div>
               <h1 class="text-lg sm:text-xl font-extrabold text-white">📦 Depo Yedek Fırça Stok Takibi</h1>
-              <p class="text-xs text-slate-400 mt-1">Araç üzerinde fırça değişimi kaydedildiğinde ilgili stok otomatik 1 adet düşer.</p>
+              <p class="text-xs text-slate-400 mt-1">Araç üzerinde fırça değişimi kaydedildiğinde ilgili stoktan Büyük Süpürge'de 1 adet, Küçük Süpürge'de 2 adet otomatik düşer.</p>
             </div>
 
             <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5">
               ${cards.map(c => {
-                const isLow = c.count <= 3;
+                const isLow = c.count < 10;
                 return `
-                  <div class="bg-slate-950 border ${isLow ? 'border-amber-600/50' : 'border-slate-800'} rounded-2xl p-4 flex flex-col justify-between gap-2">
+                  <div class="bg-slate-950 border ${isLow ? 'border-rose-500/80 ring-1 ring-rose-500/30 bg-rose-950/20' : 'border-slate-800'} rounded-2xl p-4 flex flex-col justify-between gap-2">
                     <div class="flex items-center justify-between">
                       <span class="text-sm font-bold text-white">${c.title}</span>
-                      <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold ${isLow ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'}">${c.count === 0 ? 'Stok Yok' : (isLow ? 'Kritik Seviye' : 'Yeterli')}</span>
+                      <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold ${isLow ? 'bg-rose-600 text-white' : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'}">${c.count === 0 ? 'Stok Yok!' : (isLow ? '⚠️ Kritik (<10 Adet)' : 'Yeterli')}</span>
                     </div>
-                    <div class="text-3xl font-extrabold ${c.count === 0 ? 'text-rose-400' : 'text-white'}">${c.count} <span class="text-xs font-normal text-slate-400">adet</span></div>
+                    <div class="text-3xl font-extrabold ${isLow ? 'text-rose-400' : 'text-white'}">${c.count} <span class="text-xs font-normal text-slate-400">adet</span></div>
                     <p class="text-[11px] text-slate-400 leading-relaxed">${c.desc}</p>
                   </div>
                 `;
@@ -2448,14 +2859,18 @@
               <div><label class="text-slate-400">Araç Tipi</label><select id="new_type" class="w-full mt-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white"><option value="Büyük Süpürge">Büyük Süpürge</option><option value="Küçük Süpürge">Küçük Süpürge</option><option value="Yıkama Aracı">Yıkama Aracı</option><option value="Kurtarıcı Aracı">Kurtarıcı Aracı</option></select></div>
               <div><label class="text-slate-400">Marka / Model *</label><input id="new_brandModel" required placeholder="Mercedes 1318 2020" class="w-full mt-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white" /></div>
               <div>
-                <label class="text-slate-400">Muayene Bitiş Tarihi</label>
-                <input id="new_inspectionEndDate" type="date" class="w-full mt-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white" />
-                <input id="new_inspection" placeholder="Tarih yoksa: Muaf veya Kiralık" class="w-full mt-1 px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-300" />
+                <label class="text-slate-400">Muayene Durumu & Bitiş Tarihi</label>
+                <select id="new_inspectionStatus" onchange="document.getElementById('new_inspectionEndDate').disabled = (this.value !== 'Tarihli');" class="w-full mt-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white">
+                  <option value="Tarihli">Tarihli Muayene (1 Yıl Geri Sayım)</option>
+                  <option value="Muaf">Muayeneden Muaf</option>
+                  <option value="Kiralık">Kiralık Araç</option>
+                </select>
+                <input id="new_inspectionEndDate" type="date" class="w-full mt-1.5 px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white disabled:opacity-40" />
               </div>
               <div>
                 <label class="text-slate-400">Sigorta Bitiş Tarihi</label>
                 <input id="new_insuranceEndDate" type="date" class="w-full mt-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white" />
-                <input id="new_insuranceDays" type="number" placeholder="Tarih yoksa kalan gün" class="w-full mt-1 px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-300" />
+                <span class="block text-[10px] text-slate-400 mt-1">Bitiş tarihi girildiğinde sistem 1 yıl otomatik geri sayar.</span>
               </div>
               <div class="sm:col-span-2"><label class="text-slate-400">Su / Yük Kapasitesi (Varsa)</label><input id="new_capacity" placeholder="Örn: 9.000 LT" class="w-full mt-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-white" /></div>
               <button type="submit" class="sm:col-span-2 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg cursor-pointer">Aracı Kaydet</button>
