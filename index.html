@@ -2409,13 +2409,33 @@
     // =========================================================================
     // OPERATÖR AÇILIŞ EKRANI (YALNIZCA KENDİ LOKASYONU İÇİN QR OKUT / PLAKA GİR)
     // =========================================================================
-    function renderOperatorLandingScreen() {
+    function buildOperatorPlateListHTML() {
       const userLoc = getUserLocation();
       const scoped = getScopedVehicles().filter(v => v.brushes);
       const q = (state.operatorPlateQuery || "").trim().toLowerCase();
       const filteredPlates = getSortedVehicles(scoped).filter(v =>
         !q || v.plate.toLowerCase().includes(q)
       );
+      return filteredPlates.length > 0 ? filteredPlates.map(v => `
+        <button onclick="openVehicle('${v.id}')" class="w-full p-3.5 rounded-2xl bg-slate-950 hover:bg-blue-600/20 border border-slate-800 hover:border-blue-500 flex items-center justify-between transition cursor-pointer">
+          <div class="plate-badge"><span class="plate-tr">TR</span><span class="plate-num">${escapeHtml(v.plate)}</span></div>
+          <span class="text-xs font-bold text-blue-400">Seç →</span>
+        </button>
+      `).join("") : `<div class="text-center text-xs text-slate-400 py-6">${escapeHtml(userLoc)} lokasyonunda eşleşen plaka bulunamadı.</div>`;
+    }
+
+    function updateOperatorPlateList(val) {
+      state.operatorPlateQuery = val;
+      const container = document.getElementById("op_plate_results_list");
+      if (container) {
+        container.innerHTML = buildOperatorPlateListHTML();
+      } else {
+        render();
+      }
+    }
+
+    function renderOperatorLandingScreen() {
+      const userLoc = getUserLocation();
 
       if (state.operatorPlateMode) {
         return `
@@ -2432,17 +2452,12 @@
                 id="op_plate_search_input"
                 type="text"
                 value="${escapeHtml(state.operatorPlateQuery)}"
-                oninput="state.operatorPlateQuery=this.value; render();"
+                oninput="updateOperatorPlateList(this.value)"
                 placeholder="Plaka yazın (Örn: 34 08 4500)..."
                 class="w-full px-4 py-3 bg-slate-950 border-2 border-blue-500 rounded-2xl text-sm font-bold text-white focus:outline-none"
               />
-              <div class="space-y-2 max-h-[60vh] overflow-y-auto pr-1">
-                ${filteredPlates.length > 0 ? filteredPlates.map(v => `
-                  <button onclick="openVehicle('${v.id}')" class="w-full p-3.5 rounded-2xl bg-slate-950 hover:bg-blue-600/20 border border-slate-800 hover:border-blue-500 flex items-center justify-between transition cursor-pointer">
-                    <div class="plate-badge"><span class="plate-tr">TR</span><span class="plate-num">${escapeHtml(v.plate)}</span></div>
-                    <span class="text-xs font-bold text-blue-400">Seç →</span>
-                  </button>
-                `).join("") : `<div class="text-center text-xs text-slate-400 py-6">${escapeHtml(userLoc)} lokasyonunda eşleşen plaka bulunamadı.</div>`}
+              <div id="op_plate_results_list" class="space-y-2 max-h-[60vh] overflow-y-auto pr-1">
+                ${buildOperatorPlateListHTML()}
               </div>
             </div>
           </main>
@@ -2724,6 +2739,58 @@
     // =========================================================================
     // YÖNETİCİ ANA LİSTE EKRANI
     // =========================================================================
+    function getFilteredSortedMainVehicles() {
+      const scopedVehicles = getScopedVehicles();
+      const filteredRaw = scopedVehicles.filter(v => {
+        const q = (state.search || "").toLowerCase();
+        const matchSearch = !q || v.plate.toLowerCase().includes(q) || v.brandModel.toLowerCase().includes(q) || v.type.toLowerCase().includes(q) || (v.superstructureBrand || "").toLowerCase().includes(q) || (v.location || "").toLowerCase().includes(q);
+        if (!matchSearch) return false;
+        if (state.filterType === "Tümü") return true;
+        return v.type === state.filterType;
+      });
+      return getSortedVehicles(filteredRaw);
+    }
+
+    function buildMainVehicleCardsHTML(filtered) {
+      return filtered.map(v => {
+        const ins = getVehicleInsuranceInfo(v);
+        const insp = getVehicleInspectionInfo(v);
+        const lowDoc = (ins.days !== null && ins.days <= 45) || (insp.days !== null && insp.days <= 45);
+        return `
+          <button onclick="openVehicle('${v.id}')" class="text-left bg-slate-900 hover:bg-slate-850 border border-slate-800 hover:border-blue-500/50 rounded-2xl p-4 transition shadow-sm hover:shadow-lg cursor-pointer flex flex-col justify-between gap-3">
+            <div class="flex items-start justify-between gap-2">
+              <div class="plate-badge"><span class="plate-tr">TR</span><span class="plate-num">${escapeHtml(v.plate)}</span></div>
+              <span class="text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-semibold">${escapeHtml(v.location || 'Ümraniye')}</span>
+            </div>
+            <div>
+              <div class="text-sm font-bold text-white">${escapeHtml(v.brandModel)}</div>
+              <div class="flex items-center justify-between mt-1 gap-1 flex-wrap">
+                <span class="text-xs text-blue-400 font-medium">${escapeHtml(v.type)}</span>
+                ${v.superstructureBrand ? `<span class="text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 font-bold">Üst: ${escapeHtml(v.superstructureBrand)}</span>` : `<span class="text-[10px] text-slate-500">${escapeHtml(v.ownership)}</span>`}
+              </div>
+            </div>
+            <div class="pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px]">
+              <span class="${lowDoc ? 'text-amber-400 font-bold' : 'text-slate-400'}">${v.ownership === 'Kiralık' ? (v.capacity ? `Kapasite: ${escapeHtml(v.capacity)}` : 'Kiralık Araç') : `Sigorta: ${ins.label}`}</span>
+              <span class="text-blue-400 font-semibold">Detay ›</span>
+            </div>
+          </button>
+        `;
+      }).join("");
+    }
+
+    function updateMainVehicleGrid(val) {
+      state.search = val;
+      const filtered = getFilteredSortedMainVehicles();
+      const countEl = document.getElementById("main_vehicle_list_title");
+      const gridEl = document.getElementById("main_vehicle_cards_grid");
+      if (countEl && gridEl) {
+        countEl.textContent = `Araç Plaka Listesi (${filtered.length} araç gösteriliyor)`;
+        gridEl.innerHTML = buildMainVehicleCardsHTML(filtered);
+      } else {
+        render();
+      }
+    }
+
     function renderMainListSection(totalCount, insuranceWarningCount, inspectionWarningCount, earlyBrushCount, totalBrushStockCount, activeStock) {
       const steelSideCount = Number(activeStock.steelSide) || 0;
       const centerBrands = getAllCenterBrands();
@@ -2734,14 +2801,7 @@
 
       const scopedVehicles = getScopedVehicles();
       const categories = ["Tümü", "Büyük Süpürge", "Küçük Süpürge", "Yıkama Aracı", "Kurtarıcı Aracı"];
-      const filteredRaw = scopedVehicles.filter(v => {
-        const q = state.search.toLowerCase();
-        const matchSearch = !q || v.plate.toLowerCase().includes(q) || v.brandModel.toLowerCase().includes(q) || v.type.toLowerCase().includes(q) || (v.superstructureBrand || "").toLowerCase().includes(q) || (v.location || "").toLowerCase().includes(q);
-        if (!matchSearch) return false;
-        if (state.filterType === "Tümü") return true;
-        return v.type === state.filterType;
-      });
-      const filtered = getSortedVehicles(filteredRaw);
+      const filtered = getFilteredSortedMainVehicles();
 
       return `
         <main class="max-w-7xl mx-auto px-4 py-6 space-y-6 mobile-bottom-pad">
@@ -2790,7 +2850,7 @@
           </div>
 
           <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
-            <input id="main_plate_search_input" type="text" value="${escapeHtml(state.search)}" oninput="state.search=this.value; render();" placeholder="Plaka, marka, üst yapı (Bucher, Erdemli, Kademe) veya model ara..." class="w-full px-4 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-sm text-white focus:outline-none focus:border-blue-500" />
+            <input id="main_plate_search_input" type="text" value="${escapeHtml(state.search)}" oninput="updateMainVehicleGrid(this.value)" placeholder="Plaka, marka, üst yapı (Bucher, Erdemli, Kademe) veya model ara..." class="w-full px-4 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-sm text-white focus:outline-none focus:border-blue-500" />
             <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
               ${categories.map(cat => {
                 const count = cat === "Tümü" ? totalCount : scopedVehicles.filter(v => v.type === cat).length;
@@ -2802,34 +2862,11 @@
 
           <div>
             <div class="flex items-center justify-between mb-3">
-              <h2 class="text-sm font-bold text-slate-300 uppercase tracking-wider">Araç Plaka Listesi (${filtered.length} araç gösteriliyor)</h2>
+              <h2 id="main_vehicle_list_title" class="text-sm font-bold text-slate-300 uppercase tracking-wider">Araç Plaka Listesi (${filtered.length} araç gösteriliyor)</h2>
               <span class="text-xs text-slate-500">Fırça değişimi veya künye için plakaya dokunun</span>
             </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
-              ${filtered.map(v => {
-                const ins = getVehicleInsuranceInfo(v);
-                const insp = getVehicleInspectionInfo(v);
-                const lowDoc = (ins.days !== null && ins.days <= 45) || (insp.days !== null && insp.days <= 45);
-                return `
-                  <button onclick="openVehicle('${v.id}')" class="text-left bg-slate-900 hover:bg-slate-850 border border-slate-800 hover:border-blue-500/50 rounded-2xl p-4 transition shadow-sm hover:shadow-lg cursor-pointer flex flex-col justify-between gap-3">
-                    <div class="flex items-start justify-between gap-2">
-                      <div class="plate-badge"><span class="plate-tr">TR</span><span class="plate-num">${escapeHtml(v.plate)}</span></div>
-                      <span class="text-[11px] px-2 py-0.5 rounded bg-slate-800 text-slate-300 font-semibold">${escapeHtml(v.location || 'Ümraniye')}</span>
-                    </div>
-                    <div>
-                      <div class="text-sm font-bold text-white">${escapeHtml(v.brandModel)}</div>
-                      <div class="flex items-center justify-between mt-1 gap-1 flex-wrap">
-                        <span class="text-xs text-blue-400 font-medium">${escapeHtml(v.type)}</span>
-                        ${v.superstructureBrand ? `<span class="text-[10px] px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 font-bold">Üst: ${escapeHtml(v.superstructureBrand)}</span>` : `<span class="text-[10px] text-slate-500">${escapeHtml(v.ownership)}</span>`}
-                      </div>
-                    </div>
-                    <div class="pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px]">
-                      <span class="${lowDoc ? 'text-amber-400 font-bold' : 'text-slate-400'}">${v.ownership === 'Kiralık' ? (v.capacity ? `Kapasite: ${escapeHtml(v.capacity)}` : 'Kiralık Araç') : `Sigorta: ${ins.label}`}</span>
-                      <span class="text-blue-400 font-semibold">Detay ›</span>
-                    </div>
-                  </button>
-                `;
-              }).join("")}
+            <div id="main_vehicle_cards_grid" class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3">
+              ${buildMainVehicleCardsHTML(filtered)}
             </div>
           </div>
         </main>
@@ -3003,7 +3040,7 @@
     }
 
     // =========================================================================
-    // SİGORTA & MUAYENE RAPORU, FIRÇA RAPORU VE DEPO STOK EKRANLARI
+    // SİGORTA & MUAYENE RAPORU, DEPO STOK VE FIRÇA RAPORU EKRANLARI
     // =========================================================================
     function renderDocReportPage() {
       const list = getDocReportVehicles();
@@ -3027,54 +3064,63 @@
           </div>
 
           ${list.length === 0 ? `
-            <div class="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center text-emerald-300 font-bold text-sm">
-              45 gün altında yaklaşan sigorta veya muayene bulunmuyor.
+            <div class="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center text-slate-300 font-semibold text-sm">
+              45 gün altında yaklaşan sigorta veya muayene kaydı bulunmuyor.
             </div>
           ` : `
             <div class="space-y-3">
               ${list.map(item => {
-                const { v, ins, insp } = item;
+                const v = item.v;
+                const ins = item.ins;
+                const insp = item.insp;
+                const isUrgent = item.minDays <= 45;
                 return `
-                  <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
+                  <div class="bg-slate-900 border ${isUrgent ? 'border-amber-500/45' : 'border-slate-800'} rounded-2xl p-4 space-y-3">
                     <div class="flex items-center justify-between gap-3 flex-wrap">
                       <div class="flex items-center gap-3 flex-wrap">
                         <div class="plate-badge"><span class="plate-tr">TR</span><span class="plate-num">${escapeHtml(v.plate)}</span></div>
                         <div>
                           <div class="text-sm font-bold text-white">${escapeHtml(v.brandModel)} • ${escapeHtml(v.type)}</div>
-                          <div class="text-xs text-slate-400">${escapeHtml(v.location || 'Ümraniye')} • ${escapeHtml(v.ownership)}</div>
+                          <div class="text-xs text-slate-400">📍 ${escapeHtml(v.location || 'Ümraniye')} • ${escapeHtml(v.ownership)}</div>
                         </div>
                       </div>
-                      <button onclick="openVehicle('${v.id}')" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200 cursor-pointer">Araç Detayı →</button>
+                      <button onclick="openVehicle('${v.id}')" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-bold text-blue-300 cursor-pointer">Aracı Aç ›</button>
                     </div>
 
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                       <div class="bg-slate-950 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2">
                         <div>
-                          <span class="text-[11px] text-slate-400 block">Sigorta Bitiş</span>
-                          <div class="flex items-center gap-1.5 mt-1 flex-wrap">
-                            <input id="doc_ins_${v.id}" type="date" value="${escapeHtml(ins.endDate)}" class="px-2.5 py-1 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white" />
-                            ${v.ownership !== 'Kiralık' ? `<button type="button" onclick="renewVehicleDocOneYear('${v.id}', 'insurance')" class="px-2 py-1 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 text-blue-300 text-[10px] font-bold cursor-pointer">+1 Yıl</button>` : ''}
+                          <span class="text-slate-400 block">Sigorta Durumu</span>
+                          <strong class="${ins.days !== null && ins.days <= 45 ? 'text-rose-400' : 'text-blue-300'} text-sm">${escapeHtml(ins.label)}</strong>
+                          ${ins.endDate ? `<span class="block text-[11px] text-slate-400 mt-0.5">Bitiş: ${formatDateTR(ins.endDate)}</span>` : ''}
+                        </div>
+                        ${v.ownership !== 'Kiralık' ? `
+                          <div class="flex flex-col items-end gap-1.5">
+                            <input id="doc_ins_${v.id}" type="date" value="${escapeHtml(ins.endDate || '')}" class="px-2 py-1 bg-slate-900 border border-slate-700 rounded-lg text-[11px] text-white" />
+                            <div class="flex items-center gap-1">
+                              <button onclick="quickUpdateDocDates('${v.id}')" class="px-2 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-300 text-[10px] font-bold cursor-pointer">Kaydet</button>
+                              <button onclick="renewVehicleDocOneYear('${v.id}', 'insurance')" class="px-2 py-1 rounded-lg bg-blue-600/25 hover:bg-blue-600/40 text-blue-300 text-[10px] font-bold cursor-pointer">+1 Yıl</button>
+                            </div>
                           </div>
-                        </div>
-                        <span class="px-2.5 py-1 rounded-full text-xs font-bold ${ins.days !== null && ins.days <= 30 ? 'bg-rose-500/20 text-rose-300' : ins.days !== null && ins.days <= 45 ? 'bg-amber-500/20 text-amber-300' : 'bg-slate-800 text-slate-300'}">${escapeHtml(ins.label)}</span>
+                        ` : ''}
                       </div>
 
                       <div class="bg-slate-950 border border-slate-800 rounded-xl p-3 flex items-center justify-between gap-2">
                         <div>
-                          <span class="text-[11px] text-slate-400 block">Muayene Bitiş</span>
-                          ${insp.isSpecial
-                            ? `<span class="text-xs text-slate-400 font-semibold mt-1 inline-block">${escapeHtml(insp.label)}</span>`
-                            : `<div class="flex items-center gap-1.5 mt-1 flex-wrap">
-                                <input id="doc_insp_${v.id}" type="date" value="${escapeHtml(insp.endDate)}" class="px-2.5 py-1 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white" />
-                                <button type="button" onclick="renewVehicleDocOneYear('${v.id}', 'inspection')" class="px-2 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 text-[10px] font-bold cursor-pointer">+1 Yıl</button>
-                               </div>`}
+                          <span class="text-slate-400 block">Muayene Durumu</span>
+                          <strong class="${insp.days !== null && insp.days <= 45 ? 'text-amber-400' : 'text-emerald-300'} text-sm">${escapeHtml(insp.label)}</strong>
+                          ${insp.endDate ? `<span class="block text-[11px] text-slate-400 mt-0.5">Bitiş: ${formatDateTR(insp.endDate)}</span>` : ''}
                         </div>
-                        <span class="px-2.5 py-1 rounded-full text-xs font-bold ${insp.days !== null && insp.days <= 30 ? 'bg-rose-500/20 text-rose-300' : insp.days !== null && insp.days <= 45 ? 'bg-amber-500/20 text-amber-300' : 'bg-slate-800 text-slate-300'}">${escapeHtml(insp.label)}</span>
+                        ${!insp.isSpecial ? `
+                          <div class="flex flex-col items-end gap-1.5">
+                            <input id="doc_insp_${v.id}" type="date" value="${escapeHtml(insp.endDate || '')}" class="px-2 py-1 bg-slate-900 border border-slate-700 rounded-lg text-[11px] text-white" />
+                            <div class="flex items-center gap-1">
+                              <button onclick="quickUpdateDocDates('${v.id}')" class="px-2 py-1 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-300 text-[10px] font-bold cursor-pointer">Kaydet</button>
+                              <button onclick="renewVehicleDocOneYear('${v.id}', 'inspection')" class="px-2 py-1 rounded-lg bg-amber-600/25 hover:bg-amber-600/40 text-amber-300 text-[10px] font-bold cursor-pointer">+1 Yıl</button>
+                            </div>
+                          </div>
+                        ` : ''}
                       </div>
-                    </div>
-
-                    <div class="flex justify-end">
-                      <button onclick="quickUpdateDocDates('${v.id}')" class="px-4 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer">💾 Seçilen Tarihleri Güncelle</button>
                     </div>
                   </div>
                 `;
@@ -3083,6 +3129,204 @@
           `}
         </main>
       `;
+    }
+
+    function renderStockReportPage() {
+      const isMain = isMainAdminUser();
+      const activeStock = getActiveStockObject();
+      const centerBrands = getAllCenterBrands();
+      const steelSideCount = Number(activeStock.steelSide) || 0;
+      const ravoCount = Number(activeStock.ravo) || 0;
+      const centerTotalCount = centerBrands.reduce((sum, b) => sum + (Number(activeStock.centerByBrand[b]) || 0), 0);
+
+      return `
+        <main class="max-w-5xl mx-auto px-4 py-5 space-y-5 mobile-bottom-pad">
+          <div class="flex items-center justify-between gap-3 flex-wrap">
+            <button onclick="setView('list')" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs sm:text-sm font-bold cursor-pointer">← Araç Listesi</button>
+            <span class="px-3 py-1.5 rounded-xl bg-indigo-950/80 border border-indigo-700/60 text-indigo-200 text-xs font-bold">📍 ${escapeHtml(activeStock.locationName)} Deposu</span>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+            <div class="bg-slate-900 border ${steelSideCount < 10 && !activeStock.isAggregated ? 'border-rose-500/70' : 'border-slate-800'} rounded-2xl p-4">
+              <div class="text-xs text-slate-400 font-semibold">Çelik Yan Fırça (Büyük Süpürge)</div>
+              <div class="text-3xl font-extrabold ${steelSideCount < 10 && !activeStock.isAggregated ? 'text-rose-400' : 'text-white'} mt-1">${steelSideCount} <span class="text-sm font-normal text-slate-400">adet</span></div>
+              <div class="text-[11px] text-slate-500 mt-1">Sağ ve sol fırça değişiminde 1 adet düşer</div>
+            </div>
+
+            <div class="bg-slate-900 border border-indigo-500/40 rounded-2xl p-4">
+              <div class="text-xs text-indigo-300 font-semibold">Orta Fırça Toplamı (Marka Bazlı)</div>
+              <div class="text-3xl font-extrabold text-indigo-300 mt-1">${centerTotalCount} <span class="text-sm font-normal text-slate-400">adet</span></div>
+              <div class="mt-2 flex flex-wrap gap-1.5">
+                ${centerBrands.map(b => {
+                  const cnt = Number(activeStock.centerByBrand[b]) || 0;
+                  return `<span class="px-2 py-0.5 rounded-md text-[11px] font-bold ${cnt < 10 && !activeStock.isAggregated ? 'bg-rose-950 text-rose-300 border border-rose-700/60' : 'bg-slate-950 text-slate-200 border border-slate-800'}">${escapeHtml(b)}: ${cnt}</span>`;
+                }).join("")}
+              </div>
+            </div>
+
+            <div class="bg-slate-900 border ${ravoCount < 10 && !activeStock.isAggregated ? 'border-rose-500/70' : 'border-slate-800'} rounded-2xl p-4">
+              <div class="text-xs text-slate-400 font-semibold">Ravo Fırçası (Küçük Süpürge)</div>
+              <div class="text-3xl font-extrabold ${ravoCount < 10 && !activeStock.isAggregated ? 'text-rose-400' : 'text-white'} mt-1">${ravoCount} <span class="text-sm font-normal text-slate-400">adet</span></div>
+              <div class="text-[11px] text-slate-500 mt-1">2'li takım değişiminde 2 adet düşer</div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <form onsubmit="addBrushStockEntry(event)" class="bg-slate-900 border border-emerald-500/35 rounded-2xl p-4 sm:p-5 space-y-3">
+              <h3 class="text-sm font-extrabold text-emerald-300">➕ Depoya Yeni Fırça Girişi</h3>
+              ${isMain && activeStock.isAggregated ? `
+                <div>
+                  <label class="text-xs text-slate-400">Hedef Lokasyon Deposu</label>
+                  <select id="stk_loc" class="w-full mt-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white">
+                    ${LOCATIONS.map(l => `<option value="${l}">${l}</option>`).join("")}
+                  </select>
+                </div>
+              ` : ''}
+              <div>
+                <label class="text-xs text-slate-400">Fırça Türü / Üst Yapı Markası</label>
+                <select id="stk_type" onchange="document.getElementById('stk_custom_brand_wrap').style.display = (this.value === 'centerBrand:__NEW__' ? 'block' : 'none');" class="w-full mt-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white">
+                  <option value="steelSide">Çelik Yan Fırça (Büyük Süpürge)</option>
+                  ${centerBrands.map(b => `<option value="centerBrand:${escapeHtml(b)}">${escapeHtml(b)} Orta Fırça</option>`).join("")}
+                  <option value="centerBrand:__NEW__">+ Yeni Üst Yapı Markası Orta Fırça...</option>
+                  <option value="ravo">Ravo Fırçası (Küçük Süpürge)</option>
+                </select>
+              </div>
+              <div id="stk_custom_brand_wrap" style="display:none;">
+                <label class="text-xs text-indigo-300">Yeni Üst Yapı Markası Adı</label>
+                <input id="stk_custom_brand" placeholder="Örn: Johnston, Brock vb." class="w-full mt-1 px-3 py-2 bg-slate-950 border border-indigo-600/60 rounded-xl text-xs text-white" />
+              </div>
+              <div class="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label class="text-xs text-slate-400">Giriş Adedi *</label>
+                  <input id="stk_qty" type="number" min="1" required placeholder="Örn: 20" class="w-full mt-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white" />
+                </div>
+                <div>
+                  <label class="text-xs text-slate-400">İrsaliye / Açıklama</label>
+                  <input id="stk_note" placeholder="İrsaliye no veya not" class="w-full mt-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white" />
+                </div>
+              </div>
+              <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer transition">+ Stoğa Ekle</button>
+            </form>
+
+            <form onsubmit="removeDamagedBrushStock(event)" class="bg-slate-900 border border-rose-500/35 rounded-2xl p-4 sm:p-5 space-y-3">
+              <h3 class="text-sm font-extrabold text-rose-300">⚠️ Depoda Hasarlı / Kırık Fırça Fire Düşümü</h3>
+              ${isMain && activeStock.isAggregated ? `
+                <div>
+                  <label class="text-xs text-slate-400">Lokasyon Deposu</label>
+                  <select id="dmg_stk_loc" class="w-full mt-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white">
+                    ${LOCATIONS.map(l => `<option value="${l}">${l}</option>`).join("")}
+                  </select>
+                </div>
+              ` : ''}
+              <div>
+                <label class="text-xs text-slate-400">Fırça Türü / Üst Yapı Markası</label>
+                <select id="dmg_stk_type" class="w-full mt-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white">
+                  <option value="steelSide">Çelik Yan Fırça (Büyük Süpürge)</option>
+                  ${centerBrands.map(b => `<option value="centerBrand:${escapeHtml(b)}">${escapeHtml(b)} Orta Fırça</option>`).join("")}
+                  <option value="ravo">Ravo Fırçası (Küçük Süpürge)</option>
+                </select>
+              </div>
+              <div class="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label class="text-xs text-slate-400">Fire Adedi *</label>
+                  <input id="dmg_stk_qty" type="number" min="1" required placeholder="Örn: 1" class="w-full mt-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white" />
+                </div>
+                <div>
+                  <label class="text-xs text-slate-400">Seri No (Varsa)</label>
+                  <input id="dmg_stk_serial" inputmode="numeric" placeholder="Rakamlarla seri no" class="w-full mt-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white" />
+                </div>
+              </div>
+              <div>
+                <label class="text-xs text-slate-400">Hasar / Üretim Hatası Nedeni *</label>
+                <input id="dmg_stk_reason" required placeholder="Örn: Sevkiyatta kırık geldi / üretim hatası" class="w-full mt-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white" />
+              </div>
+              <button type="submit" class="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold cursor-pointer transition">Fire Düş & İade Raporuna İşle</button>
+            </form>
+          </div>
+
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-5">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300 mb-3">📦 Son Depo Stok Hareketleri</h3>
+            ${activeStock.logs.length === 0 ? `
+              <p class="text-xs text-slate-500">Henüz depo stok hareketi bulunmuyor.</p>
+            ` : `
+              <div class="space-y-2 text-xs max-h-96 overflow-y-auto">
+                ${activeStock.logs.slice(0, 40).map(l => `
+                  <div class="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <div class="font-bold ${l.type === 'in' ? 'text-emerald-300' : l.type === 'damage' ? 'text-rose-300' : 'text-amber-300'}">
+                        ${l.type === 'in' ? `+${l.qty} Adet Giriş` : l.type === 'damage' ? `-${l.qty} Adet Fire / Kırık` : `-${l.qty} Adet Kullanım`} • ${escapeHtml(l.label)}
+                      </div>
+                      <div class="text-slate-400 mt-0.5">${escapeHtml(l.note || '-')}</div>
+                    </div>
+                    <div class="text-right text-[11px] text-slate-400">
+                      <div>📍 ${escapeHtml(l.location || activeStock.locationName)} • ${formatDateTR(l.date)}</div>
+                      <div>👤 ${escapeHtml(l.by || '-')}</div>
+                    </div>
+                  </div>
+                `).join("")}
+              </div>
+            `}
+          </div>
+        </main>
+      `;
+    }
+
+    function buildBrushReportCardsHTML(filtered) {
+      if (filtered.length === 0) {
+        return `
+          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center text-slate-300 font-semibold text-sm">
+            Bu filtreye uygun fırça değişim kaydı bulunmuyor.
+          </div>
+        `;
+      }
+      return `
+        <div class="space-y-3">
+          ${filtered.map(r => {
+            const isReturn = isBrushWarrantyReturn(r);
+            const isStockDamage = r.type === "stock_damage";
+            const reasonLabel = r.reasonDetail || r.changeReason || "Normal Aşınma";
+            const hoursDisplay = isStockDamage
+              ? "0 saat"
+              : (r.usedHours !== null ? formatBrushHours(r.usedHours, true) : 'İlk Kayıt');
+            return `
+              <div class="bg-slate-900 border ${isReturn ? 'border-rose-600/45' : 'border-slate-800'} rounded-2xl p-4 space-y-2.5">
+                <div class="flex items-center justify-between gap-3 flex-wrap">
+                  <div class="flex items-center gap-3 flex-wrap">
+                    <div class="plate-badge"><span class="plate-tr">TR</span><span class="plate-num">${escapeHtml(r.plate)}</span></div>
+                    <div>
+                      <div class="text-sm font-bold text-white">${escapeHtml(r.brushLabel)} • ${escapeHtml(r.vehicleType)}</div>
+                      <div class="text-xs text-slate-400">📍 ${escapeHtml(r.location || 'Ümraniye')} • Tarih: ${formatDateTR(r.date)} ${r.by ? `• İşlemi Yapan: <strong class="text-blue-300">${escapeHtml(r.by)}</strong>` : ''}</div>
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-2 flex-wrap">
+                    <span class="px-2.5 py-1 rounded-full text-xs font-bold ${r.changeReason === 'Üretim Hatası' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : r.changeReason === 'Kullanıcı Hatası' ? 'bg-slate-700 text-slate-200' : 'bg-slate-800 text-slate-300'}">${escapeHtml(reasonLabel)}</span>
+                    <span class="px-3 py-1 rounded-full text-xs font-extrabold ${isReturn ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40' : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'}">
+                      ${isReturn ? `⚠️ İADE (${hoursDisplay})` : `✅ NORMAL (${hoursDisplay})`}
+                    </span>
+                  </div>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs">
+                  <div><span class="text-slate-400 block text-[11px]">${isStockDamage ? 'Hasarlı Fırça Seri No' : 'Çıkan (İade) Seri No'}</span><strong class="font-mono text-rose-300">${escapeHtml(r.oldSerial)}</strong></div>
+                  <div><span class="text-slate-400 block text-[11px]">Takılan Yeni Seri No</span><strong class="font-mono text-emerald-300">${escapeHtml(r.newSerial)}</strong></div>
+                  <div><span class="text-slate-400 block text-[11px]">Kullanım Süresi / Sayaç</span><strong class="text-white">${isStockDamage ? '0 saat (Depo Fire)' : (r.prevHours !== null ? `${formatBrushHours(r.prevHours, false)} saat → ${formatBrushHours(r.newHours, false)} saat (${formatBrushHours(r.usedHours, true)})` : formatBrushHours(r.newHours, true))}</strong></div>
+                </div>
+                ${r.note ? `<div class="text-xs text-slate-300 bg-slate-950/70 border border-slate-800/80 rounded-xl px-3 py-2">📝 <strong>Açıklama:</strong> ${escapeHtml(r.note)}</div>` : ''}
+              </div>
+            `;
+          }).join("")}
+        </div>
+      `;
+    }
+
+    function updateBrushReportList(val) {
+      state.brushSearch = val;
+      const filtered = getFilteredBrushReportRecords();
+      const container = document.getElementById("brush_report_results_container");
+      if (container) {
+        container.innerHTML = buildBrushReportCardsHTML(filtered);
+      } else {
+        render();
+      }
     }
 
     function renderBrushReportPage() {
@@ -3155,7 +3399,7 @@
                 <button onclick="state.brushFilterMode='early'; render();" class="flex-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${state.brushFilterMode === 'early' ? 'bg-rose-600 text-white font-bold' : 'text-slate-400'}">⚠️ İade / Garanti</button>
                 <button onclick="state.brushFilterMode='all'; render();" class="flex-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${state.brushFilterMode === 'all' ? 'bg-blue-600 text-white' : 'text-slate-400'}">Tüm Kayıtlar (${allRecords.length})</button>
               </div>
-              <input id="brush_report_search_input" type="text" value="${escapeHtml(state.brushSearch)}" oninput="state.brushSearch=this.value; render();" placeholder="Plaka veya Seri No ara..." class="px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-blue-500" />
+              <input id="brush_report_search_input" type="text" value="${escapeHtml(state.brushSearch)}" oninput="updateBrushReportList(this.value)" placeholder="Plaka veya Seri No ara..." class="px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-blue-500" />
               <select onchange="state.brushReasonFilter=this.value; render();" class="px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white">
                 <option value="Tümü" ${state.brushReasonFilter === 'Tümü' ? 'selected' : ''}>Neden: Tümü</option>
                 <option value="Normal Aşınma" ${state.brushReasonFilter === 'Normal Aşınma' ? 'selected' : ''}>Normal Aşınma</option>
@@ -3167,201 +3411,8 @@
             </div>
           </div>
 
-          ${filtered.length === 0 ? `
-            <div class="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center text-slate-300 font-semibold text-sm">
-              Bu filtreye uygun fırça değişim kaydı bulunmuyor.
-            </div>
-          ` : `
-            <div class="space-y-3">
-              ${filtered.map(r => {
-                const isReturn = isBrushWarrantyReturn(r);
-                const isStockDamage = r.type === "stock_damage";
-                const reasonLabel = r.reasonDetail || r.changeReason || "Normal Aşınma";
-                const hoursDisplay = isStockDamage
-                  ? "0 saat"
-                  : (r.usedHours !== null ? formatBrushHours(r.usedHours, true) : 'İlk Kayıt');
-                return `
-                  <div class="bg-slate-900 border ${isReturn ? 'border-rose-600/45' : 'border-slate-800'} rounded-2xl p-4 space-y-2.5">
-                    <div class="flex items-center justify-between gap-3 flex-wrap">
-                      <div class="flex items-center gap-3 flex-wrap">
-                        <div class="plate-badge"><span class="plate-tr">TR</span><span class="plate-num">${escapeHtml(r.plate)}</span></div>
-                        <div>
-                          <div class="text-sm font-bold text-white">${escapeHtml(r.brushLabel)} • ${escapeHtml(r.vehicleType)}</div>
-                          <div class="text-xs text-slate-400">📍 ${escapeHtml(r.location || 'Ümraniye')} • Tarih: ${formatDateTR(r.date)} ${r.by ? `• İşlemi Yapan: <strong class="text-blue-300">${escapeHtml(r.by)}</strong>` : ''}</div>
-                        </div>
-                      </div>
-                      <div class="flex items-center gap-2 flex-wrap">
-                        <span class="px-2.5 py-1 rounded-full text-xs font-bold ${r.changeReason === 'Üretim Hatası' ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40' : r.changeReason === 'Kullanıcı Hatası' ? 'bg-slate-700 text-slate-200' : 'bg-slate-800 text-slate-300'}">${escapeHtml(reasonLabel)}</span>
-                        <span class="px-3 py-1 rounded-full text-xs font-extrabold ${isReturn ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40' : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'}">
-                          ${isReturn ? `⚠️ İADE (${hoursDisplay})` : `✅ NORMAL (${hoursDisplay})`}
-                        </span>
-                      </div>
-                    </div>
-                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs">
-                      <div><span class="text-slate-400 block text-[11px]">${isStockDamage ? 'Hasarlı Fırça Seri No' : 'Çıkan (İade) Seri No'}</span><strong class="font-mono text-rose-300">${escapeHtml(r.oldSerial)}</strong></div>
-                      <div><span class="text-slate-400 block text-[11px]">Takılan Yeni Seri No</span><strong class="font-mono text-emerald-300">${escapeHtml(r.newSerial)}</strong></div>
-                      <div><span class="text-slate-400 block text-[11px]">Kullanım Süresi / Sayaç</span><strong class="text-white">${isStockDamage ? '0 saat (Depo Fire)' : (r.prevHours !== null ? `${formatBrushHours(r.prevHours, false)} saat → ${formatBrushHours(r.newHours, false)} saat (${formatBrushHours(r.usedHours, true)})` : formatBrushHours(r.newHours, true))}</strong></div>
-                    </div>
-                    ${r.note ? `<div class="text-xs text-slate-300 bg-slate-950/70 border border-slate-800/80 rounded-xl px-3 py-2">📝 <strong>Açıklama:</strong> ${escapeHtml(r.note)}</div>` : ''}
-                  </div>
-                `;
-              }).join("")}
-            </div>
-          `}
-        </main>
-      `;
-    }
-
-    function renderStockReportPage() {
-      const stk = getActiveStockObject();
-      const centerBrands = getAllCenterBrands();
-      const steelCount = Number(stk.steelSide) || 0;
-      const ravoCount = Number(stk.ravo) || 0;
-
-      const cards = [
-        {
-          title: "Çelik Yan Fırça",
-          desc: "Büyük Süpürge (Sağ & Sol fırça değişiminde otomatik 1 adet eksilir)",
-          count: steelCount
-        },
-        ...centerBrands.map(b => ({
-          title: `${b} Orta Fırça`,
-          desc: `${b} üst yapılı Büyük Süpürge orta fırça değişiminde 1 adet eksilir`,
-          count: Number(stk.centerByBrand[b]) || 0
-        })),
-        {
-          title: "Ravo Fırçası",
-          desc: "Küçük Süpürge (Ravo takım fırça değişiminde otomatik 2 adet eksilir)",
-          count: ravoCount
-        }
-      ];
-
-      const stockOptionsHTML = `
-        <option value="steelSide">Çelik Yan Fırça (Büyük Süpürge)</option>
-        ${centerBrands.map(b => `<option value="centerBrand:${escapeHtml(b)}">${escapeHtml(b)} Orta Fırça (Büyük Süpürge)</option>`).join("")}
-        <option value="ravo">Ravo Fırçası (Küçük Süpürge)</option>
-      `;
-
-      return `
-        <main class="max-w-5xl mx-auto px-4 py-5 space-y-5 mobile-bottom-pad">
-          <div class="flex items-center justify-between gap-3 flex-wrap">
-            <button onclick="setView('list')" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs sm:text-sm font-bold cursor-pointer">← Araç Listesi</button>
-            <span class="px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-500/40 text-xs font-bold text-indigo-200">📍 ${escapeHtml(stk.locationName)} Deposu</span>
-          </div>
-
-          <div class="bg-slate-900 border border-indigo-500/35 rounded-2xl p-5 space-y-4">
-            <div>
-              <h1 class="text-lg sm:text-xl font-extrabold text-white">📦 ${escapeHtml(stk.locationName)} — Depo Yedek Fırça Stok Takibi</h1>
-              <p class="text-xs text-slate-400 mt-1">Büyük Süpürge orta fırçaları aracın künyesindeki üst yapı markasına (Bucher, Erdemli, Kademe) göre kendi stoğundan otomatik eksilir.</p>
-            </div>
-
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-              ${cards.map(c => {
-                const isLow = !stk.isAggregated && c.count < 10;
-                return `
-                  <div class="bg-slate-950 border ${isLow ? 'border-rose-500/80 ring-1 ring-rose-500/30 bg-rose-950/20' : 'border-slate-800'} rounded-2xl p-4 flex flex-col justify-between gap-2">
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="text-sm font-bold text-white">${escapeHtml(c.title)}</span>
-                      <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${isLow ? 'bg-rose-600 text-white' : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/35'}">${c.count === 0 ? 'Stok Yok!' : (isLow ? '⚠️ Kritik (<10)' : 'Yeterli')}</span>
-                    </div>
-                    <div class="text-3xl font-extrabold ${isLow ? 'text-rose-400' : 'text-white'}">${c.count} <span class="text-xs font-normal text-slate-400">adet</span></div>
-                    <p class="text-[11px] text-slate-400 leading-relaxed">${escapeHtml(c.desc)}</p>
-                  </div>
-                `;
-              }).join("")}
-            </div>
-          </div>
-
-          <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
-              <h2 class="text-xs font-bold uppercase tracking-wider text-emerald-400">➕ Depoya Yeni Fırça Stok Girişi</h2>
-              <form onsubmit="addBrushStockEntry(event)" class="space-y-3 text-xs">
-                ${stk.isAggregated ? `
-                  <div>
-                    <label class="text-slate-400 block mb-1">Hedef Lokasyon Deposu</label>
-                    <select id="stk_loc" class="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white">
-                      ${LOCATIONS.map(l => `<option value="${l}">${l}</option>`).join("")}
-                    </select>
-                  </div>
-                ` : ''}
-                <div>
-                  <label class="text-slate-400 block mb-1">Fırça Cinsi & Üst Yapı Markası</label>
-                  <select id="stk_type" onchange="document.getElementById('stk_custom_brand_wrap').style.display = (this.value === 'centerBrand:__NEW__' ? 'block' : 'none');" class="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white">
-                    ${stockOptionsHTML}
-                    <option value="centerBrand:__NEW__">+ Yeni Üst Yapı Markası Orta Fırça...</option>
-                  </select>
-                </div>
-                <div id="stk_custom_brand_wrap" style="display:none;">
-                  <label class="text-indigo-300 block mb-1">Yeni Üst Yapı Markası Adı *</label>
-                  <input id="stk_custom_brand" type="text" placeholder="Yeni marka adını yazın" class="w-full px-3 py-2.5 bg-slate-950 border border-indigo-600/60 rounded-xl text-white" />
-                </div>
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label class="text-slate-400 block mb-1">Gelen Adet</label>
-                    <input id="stk_qty" type="number" min="1" required placeholder="Örn: 20" class="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white" />
-                  </div>
-                  <div>
-                    <label class="text-slate-400 block mb-1">Açıklama / İrsaliye Notu</label>
-                    <input id="stk_note" type="text" placeholder="Örn: Tedarikçi teslimatı" class="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white" />
-                  </div>
-                </div>
-                <button type="submit" class="w-full py-2.5 px-4 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl cursor-pointer transition">+ Stoğa Ekle</button>
-              </form>
-            </div>
-
-            <div class="bg-slate-900 border border-rose-500/35 rounded-2xl p-5 space-y-3">
-              <h2 class="text-xs font-bold uppercase tracking-wider text-rose-400">➖ Arızalı / Kırık Fırça Stoktan Düş (Fire)</h2>
-              <form onsubmit="removeDamagedBrushStock(event)" class="space-y-3 text-xs">
-                ${stk.isAggregated ? `
-                  <div>
-                    <label class="text-slate-400 block mb-1">Hedef Lokasyon Deposu</label>
-                    <select id="dmg_stk_loc" class="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white">
-                      ${LOCATIONS.map(l => `<option value="${l}">${l}</option>`).join("")}
-                    </select>
-                  </div>
-                ` : ''}
-                <div>
-                  <label class="text-slate-400 block mb-1">Arızalı / Kırık Fırça Cinsi</label>
-                  <select id="dmg_stk_type" class="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white">
-                    ${stockOptionsHTML}
-                  </select>
-                </div>
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label class="text-slate-400 block mb-1">Düşülecek Adet</label>
-                    <input id="dmg_stk_qty" type="number" min="1" required placeholder="Örn: 1" class="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white" />
-                  </div>
-                  <div>
-                    <label class="text-slate-400 block mb-1">Fırça Seri No (Opsiyonel)</label>
-                    <input id="dmg_stk_serial" type="text" inputmode="numeric" oninput="this.value=this.value.replace(/\\D/g,'');" placeholder="Örn: 450099" class="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white font-mono" />
-                  </div>
-                </div>
-                <div>
-                  <label class="text-slate-400 block mb-1">Arıza / Kırılma Nedeni *</label>
-                  <input id="dmg_stk_reason" type="text" required placeholder="Örn: Göbek kırık / Telleri seyrek üretim hatası" class="w-full px-3 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white" />
-                </div>
-                <button type="submit" class="w-full py-2.5 px-4 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-xl cursor-pointer transition">➖ Stoktan Düş (0 Saat Fire Kaydı)</button>
-              </form>
-            </div>
-          </div>
-
-          <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
-            <h2 class="text-xs font-bold uppercase tracking-wider text-slate-400">📋 Depo Giriş / Çıkış Hareketleri</h2>
-            ${Array.isArray(stk.logs) && stk.logs.length > 0 ? `
-              <ul class="space-y-2 text-xs">
-                ${stk.logs.slice(0, 30).map(item => `
-                  <li class="p-3 rounded-xl bg-slate-950 border ${item.type === 'damage' ? 'border-rose-700/50' : 'border-slate-800'} flex items-center justify-between gap-2 flex-wrap">
-                    <div>
-                      <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-bold mr-1.5">${escapeHtml(item.location || stk.locationName)}</span>
-                      <span class="font-bold ${item.type === 'in' ? 'text-emerald-400' : (item.type === 'damage' ? 'text-amber-400' : 'text-rose-400')}">${item.type === 'in' ? `+${item.qty} Giriş` : (item.type === 'damage' ? `-${item.qty} Hasarlı/Fire` : `-${item.qty} Araç Değişimi`)}</span>
-                      <span class="text-white font-semibold ml-1.5">${escapeHtml(item.label)}</span>
-                      <span class="text-slate-400 ml-1.5">• ${escapeHtml(item.note)}</span>
-                    </div>
-                    <div class="text-[11px] text-slate-400">${formatDateTR(item.date)} • <strong class="text-slate-300">${escapeHtml(item.by || '-')}</strong></div>
-                  </li>
-                `).join("")}
-              </ul>
-            ` : `<p class="text-xs text-slate-500">Henüz depo stok hareketi bulunmuyor.</p>`}
+          <div id="brush_report_results_container">
+            ${buildBrushReportCardsHTML(filtered)}
           </div>
         </main>
       `;
