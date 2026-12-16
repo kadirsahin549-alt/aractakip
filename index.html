@@ -2228,6 +2228,10 @@
     function render() {
       const app = document.getElementById("app");
       const savedScrollY = window.scrollY;
+      const activeEl = document.activeElement;
+      const activeInputId = activeEl && activeEl.id && ["INPUT", "TEXTAREA"].includes(activeEl.tagName) ? activeEl.id : null;
+      const selStart = activeInputId && typeof activeEl.selectionStart === "number" ? activeEl.selectionStart : null;
+      const selEnd = activeInputId && typeof activeEl.selectionEnd === "number" ? activeEl.selectionEnd : null;
 
       const toastHTML = state.toast ? `
         <div class="no-print fixed bottom-20 md:bottom-5 right-5 z-50 px-4 py-3 rounded-xl shadow-2xl border text-sm font-medium flex items-center gap-2 transition-all ${state.toast.type === 'error' ? 'bg-red-950/95 border-red-700 text-red-100' : 'bg-emerald-950/95 border-emerald-700 text-emerald-100'}">
@@ -2390,6 +2394,16 @@
       `;
 
       window.scrollTo(0, savedScrollY);
+
+      if (activeInputId) {
+        const restored = document.getElementById(activeInputId);
+        if (restored) {
+          restored.focus({ preventScroll: true });
+          if (selStart !== null && typeof restored.setSelectionRange === "function") {
+            try { restored.setSelectionRange(selStart, selEnd ?? selStart); } catch (e) {}
+          }
+        }
+      }
     }
 
     // =========================================================================
@@ -2415,6 +2429,7 @@
 
             <div class="bg-slate-900 border border-slate-800 rounded-3xl p-4 space-y-3 shadow-xl">
               <input
+                id="op_plate_search_input"
                 type="text"
                 value="${escapeHtml(state.operatorPlateQuery)}"
                 oninput="state.operatorPlateQuery=this.value; render();"
@@ -2775,7 +2790,7 @@
           </div>
 
           <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
-            <input type="text" value="${escapeHtml(state.search)}" oninput="state.search=this.value; render();" placeholder="Plaka, marka, üst yapı (Bucher, Erdemli, Kademe) veya model ara..." class="w-full px-4 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-sm text-white focus:outline-none focus:border-blue-500" />
+            <input id="main_plate_search_input" type="text" value="${escapeHtml(state.search)}" oninput="state.search=this.value; render();" placeholder="Plaka, marka, üst yapı (Bucher, Erdemli, Kademe) veya model ara..." class="w-full px-4 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-sm text-white focus:outline-none focus:border-blue-500" />
             <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
               ${categories.map(cat => {
                 const count = cat === "Tümü" ? totalCount : scopedVehicles.filter(v => v.type === cat).length;
@@ -3140,7 +3155,7 @@
                 <button onclick="state.brushFilterMode='early'; render();" class="flex-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${state.brushFilterMode === 'early' ? 'bg-rose-600 text-white font-bold' : 'text-slate-400'}">⚠️ İade / Garanti</button>
                 <button onclick="state.brushFilterMode='all'; render();" class="flex-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${state.brushFilterMode === 'all' ? 'bg-blue-600 text-white' : 'text-slate-400'}">Tüm Kayıtlar (${allRecords.length})</button>
               </div>
-              <input type="text" value="${escapeHtml(state.brushSearch)}" oninput="state.brushSearch=this.value; render();" placeholder="Plaka veya Seri No ara..." class="px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-blue-500" />
+              <input id="brush_report_search_input" type="text" value="${escapeHtml(state.brushSearch)}" oninput="state.brushSearch=this.value; render();" placeholder="Plaka veya Seri No ara..." class="px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-blue-500" />
               <select onchange="state.brushReasonFilter=this.value; render();" class="px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white">
                 <option value="Tümü" ${state.brushReasonFilter === 'Tümü' ? 'selected' : ''}>Neden: Tümü</option>
                 <option value="Normal Aşınma" ${state.brushReasonFilter === 'Normal Aşınma' ? 'selected' : ''}>Normal Aşınma</option>
