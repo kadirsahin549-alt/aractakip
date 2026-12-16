@@ -1,4 +1,5 @@
 {
+"id": "https://kenttemizlik.github.io/aractakip/",
 "name": "Araç Takip",
 "short_name": "Araç Takip",
 "description": "Kent Temizlik Mekanik filo araçları, periyodik evrak ve fırça değişim takip sistemi",
@@ -11,9 +12,15 @@
 "lang": "tr",
 "icons": [
 {
-"src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='110' fill='%232563eb'/%3E%3Cpath fill='none' stroke='%23ffffff' stroke-width='32' stroke-linecap='round' stroke-linejoin='round' d='M160 352h176M112 352a40 40 0 1080 0 40 40 0 00-80 0zm208 0a40 40 0 1080 0 40 40 0 00-80 0zM80 192h256l80 80v80h-40m-296 0H64V128a20 20 0 0120-20h232v244'/%3E%3C/svg%3E",
+"src": "https://cdn-icons-png.flaticon.com/512/3774/3774278.png",
 "sizes": "512x512",
-"type": "image/svg+xml",
+"type": "image/png",
+"purpose": "any"
+},
+{
+"src": "https://cdn-icons-png.flaticon.com/512/3774/3774278.png",
+"sizes": "192x192",
+"type": "image/png",
 "purpose": "any"
 }
 ]
